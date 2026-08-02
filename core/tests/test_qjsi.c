@@ -97,7 +97,6 @@ static qjsi_value_t *signal_callback(
 
 typedef struct host_object_state {
     double count;
-    bool finalized;
 } host_object_state_t;
 
 static qjsi_value_t *host_object_get(
@@ -122,8 +121,7 @@ static bool host_object_set(
 }
 
 static void host_object_finalize(void *user_data) {
-    host_object_state_t *state = user_data;
-    state->finalized = true;
+    free(user_data);
 }
 
 static void posted_task(qjsi_runtime_t *runtime, void *user_data) {
@@ -167,14 +165,16 @@ static void test_host_function(qjsi_runtime_t *runtime) {
 }
 
 static void test_host_object(qjsi_runtime_t *runtime) {
-    host_object_state_t state = {.count = 7};
+    host_object_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    state->count = 7;
     qjsi_host_object_callbacks_t callbacks = {
         .get = host_object_get,
         .set = host_object_set,
         .finalize = host_object_finalize,
     };
     qjsi_value_t *object = NULL;
-    CHECK_OK(qjsi_new_host_object(runtime, &callbacks, &state, &object));
+    CHECK_OK(qjsi_new_host_object(runtime, &callbacks, state, &object));
     CHECK_OK(qjsi_set_global(runtime, "nativeState", object));
     qjsi_value_release(object);
 
@@ -186,7 +186,7 @@ static void test_host_object(qjsi_runtime_t *runtime) {
         &result));
     double number = 0;
     CHECK_OK(qjsi_to_number(result, &number));
-    CHECK(number == 12 && state.count == 12);
+    CHECK(number == 12 && state->count == 12);
     qjsi_value_release(result);
 }
 
