@@ -155,6 +155,13 @@ static void posted_task(qjsi_runtime_t *runtime, void *user_data) {
     pthread_mutex_unlock(&state->mutex);
 }
 
+static void report_unhandled_exception(
+    qjsi_runtime_t *runtime, const char *message, void *user_data) {
+    (void)runtime;
+    (void)user_data;
+    fprintf(stderr, "Unhandled JavaScript exception: %s\n", message);
+}
+
 static void test_eval_and_values(qjsi_runtime_t *runtime) {
     qjsi_value_t *value = NULL;
     CHECK_OK(qjsi_eval(runtime, "1 + 2", "values.js", &value));
@@ -399,6 +406,7 @@ int main(void) {
     qjsi_runtime_config_t config = {
         .memory_limit_bytes = 32 * 1024 * 1024,
         .max_stack_bytes = 1024 * 1024,
+        .on_unhandled_exception = report_unhandled_exception,
         .resolve_worker_script = worker_script_resolver,
     };
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
