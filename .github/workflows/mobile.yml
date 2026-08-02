@@ -25,6 +25,14 @@ jobs:
           -destination "generic/platform=iOS Simulator"
           -derivedDataPath .build/xcode
           build
+      - name: Build iOS sample
+        working-directory: samples/ios
+        run: >-
+          xcodebuild
+          -scheme QJSISample
+          -destination "generic/platform=iOS Simulator"
+          -derivedDataPath .build/xcode
+          build
       - name: Inspect slices
         run: |
           test -d ios/Artifacts/QJSI.xcframework/ios-arm64
