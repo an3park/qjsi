@@ -14,19 +14,20 @@ QuickJS headers and values never appear in the public ABI.
 
 ## Threading
 
-Creating a runtime starts one dedicated pthread. That thread creates and owns
-the `JSRuntime`, `JSContext`, timer queue, and pending-job queue. Public
-synchronous operations enqueue a stack-scoped command and wait for completion.
-`qjsi_runtime_post` enqueues an asynchronous native task.
+By default, creating a runtime creates and owns its `JSRuntime`, `JSContext`,
+timer queue, and pending-job queue on the calling thread. Synchronous calls
+from another thread fail with `QJSI_ERROR_WRONG_THREAD`; `qjsi_runtime_post`
+remains thread-safe. `QJSI_THREADING_DEDICATED` instead starts a pthread and
+marshals synchronous operations to it.
 
 Host functions and host-object accessors execute on the JS thread. Calling QJSI
 from those callbacks executes directly rather than dispatching recursively.
 Callers must not destroy a runtime from one of its callbacks. Destruction must
 also not race another API call.
 
-Android host callbacks attach the JS thread to the JVM for the duration of each
-call. UI work must be dispatched to the Android main thread. Swift callbacks
-likewise execute on the JS thread and must use `MainActor` for UI updates.
+The Android and Swift wrappers require root runtimes to be created, used, and
+closed on their UI thread. Host callbacks therefore run on that thread. Worker
+host callbacks run on their worker's dedicated thread.
 
 ## Event loop
 
@@ -34,7 +35,9 @@ After every native task or due timer, QJSI repeatedly calls
 `JS_ExecutePendingJob` until QuickJS has no pending promise jobs. Timers use a
 monotonic clock and a deadline-ordered linked list. The runtime condition
 variable sleeps until either a native task arrives or the earliest timer is
-due.
+due in dedicated mode. Current-thread mode invokes the configured wake hook;
+the embedder calls `qjsi_runtime_pump` at the requested time. Mobile wrappers
+integrate that hook with the main looper/dispatch queue.
 
 The ordering for one turn is:
 
@@ -45,6 +48,19 @@ The ordering for one turn is:
 
 `setInterval(..., 0)` is clamped to one millisecond to prevent a permanent busy
 loop.
+
+## Workers
+
+Each `Worker` owns a separate dedicated-thread QJSI runtime and QuickJS heap.
+`new Worker("name.js")` asks the embedder's script resolver for classic-script
+source. Messages cross runtime boundaries as serialized data and are delivered
+as event-loop tasks; QuickJS values are never shared.
+
+The supported worker surface is `postMessage`, `onmessage`, `onerror`,
+`terminate`, and worker-global `self`, `postMessage`, `onmessage`, and `close`.
+Messages support null, booleans, finite numbers, strings, arrays, and plain
+objects. Cycles and other object types are rejected. Workers form an ownership
+tree, so parent shutdown recursively stops and joins descendants.
 
 ## Ownership
 
@@ -59,8 +75,10 @@ released by its finalizer when the JavaScript object is collected.
 
 ## Shutdown
 
-`qjsi_runtime_destroy` wakes and joins the JS thread, rejects queued synchronous
-work, clears timers, destroys the context, and finally destroys the runtime.
+`qjsi_runtime_destroy` tears down current-thread runtimes inline. For dedicated
+runtimes it wakes and joins the thread. Both paths reject queued work,
+recursively stop workers, clear timers, destroy the context, and finally
+destroy the runtime.
 Platform wrappers provide deterministic `close` methods and fallback cleanup in
 deinitializers.
 

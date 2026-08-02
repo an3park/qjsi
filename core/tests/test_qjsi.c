@@ -58,6 +58,23 @@ static void signal_state_wait(signal_state_t *state) {
     pthread_mutex_unlock(&state->mutex);
 }
 
+static void signal_state_pump(
+    qjsi_runtime_t *runtime, signal_state_t *state) {
+    int64_t attempts = 2000;
+    while (attempts-- > 0) {
+        pthread_mutex_lock(&state->mutex);
+        bool called = state->called;
+        pthread_mutex_unlock(&state->mutex);
+        if (called) {
+            return;
+        }
+        CHECK_OK(qjsi_runtime_pump(runtime));
+        struct timespec pause = {.tv_nsec = 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    CHECK(false);
+}
+
 static qjsi_value_t *add_callback(
     qjsi_runtime_t *runtime,
     qjsi_value_t *this_value,
@@ -201,13 +218,14 @@ static void install_signal(
     qjsi_value_release(function);
 }
 
-static void test_event_loop(qjsi_runtime_t *runtime) {
+static void test_event_loop(qjsi_runtime_t *runtime, bool pump) {
     signal_state_t timer;
     signal_state_init(&timer);
     install_signal(runtime, &timer);
     CHECK_OK(qjsi_eval(
         runtime, "setTimeout(() => nativeSignal(42), 10)", "timer.js", NULL));
-    signal_state_wait(&timer);
+    if (pump) signal_state_pump(runtime, &timer);
+    else signal_state_wait(&timer);
     CHECK(timer.on_js_thread && timer.number == 42);
     signal_state_destroy(&timer);
 
@@ -221,7 +239,8 @@ static void test_event_loop(qjsi_runtime_t *runtime) {
         "setTimeout(() => nativeSignal(order.join(',')), 5);",
         "microtasks.js",
         NULL));
-    signal_state_wait(&ordering);
+    if (pump) signal_state_pump(runtime, &ordering);
+    else signal_state_wait(&ordering);
     CHECK(ordering.string != NULL);
     CHECK(strcmp(ordering.string, "promise,microtask") == 0);
     signal_state_destroy(&ordering);
@@ -235,7 +254,8 @@ static void test_event_loop(qjsi_runtime_t *runtime) {
         "}, 1);",
         "interval.js",
         NULL));
-    signal_state_wait(&interval);
+    if (pump) signal_state_pump(runtime, &interval);
+    else signal_state_wait(&interval);
     struct timespec pause = {.tv_nsec = 20 * 1000 * 1000};
     nanosleep(&pause, NULL);
     pthread_mutex_lock(&interval.mutex);
@@ -244,13 +264,118 @@ static void test_event_loop(qjsi_runtime_t *runtime) {
     signal_state_destroy(&interval);
 }
 
-static void test_post(qjsi_runtime_t *runtime) {
+static void test_post(qjsi_runtime_t *runtime, bool pump) {
     signal_state_t state;
     signal_state_init(&state);
     CHECK_OK(qjsi_runtime_post(runtime, posted_task, &state));
-    signal_state_wait(&state);
+    if (pump) signal_state_pump(runtime, &state);
+    else signal_state_wait(&state);
     CHECK(state.on_js_thread);
     signal_state_destroy(&state);
+}
+
+static qjsi_status_t worker_script_resolver(
+    qjsi_runtime_t *runtime,
+    const char *specifier,
+    char **out_source,
+    size_t *out_length,
+    void *user_data) {
+    (void)runtime;
+    (void)user_data;
+    const char *source = NULL;
+    if (strcmp(specifier, "echo.js") == 0) {
+        source = "onmessage = e => postMessage({ answer: e.data.value * 2 });";
+    } else if (strcmp(specifier, "nested.js") == 0) {
+        source =
+            "const child = new Worker('echo.js');"
+            "child.onmessage = e => postMessage(e.data.answer);"
+            "child.postMessage({ value: 5 });";
+    } else if (strcmp(specifier, "broken.js") == 0) {
+        source = "function {";
+    }
+    if (source == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_source = strdup(source);
+    if (*out_source == NULL) {
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    *out_length = strlen(source);
+    return QJSI_OK;
+}
+
+static void test_workers(qjsi_runtime_t *runtime) {
+    signal_state_t echo;
+    signal_state_init(&echo);
+    install_signal(runtime, &echo);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const echoWorker = new Worker('echo.js');"
+        "echoWorker.onmessage = e => nativeSignal(e.data.answer);"
+        "echoWorker.postMessage({ value: 21 });",
+        "worker-echo.js",
+        NULL));
+    signal_state_pump(runtime, &echo);
+    CHECK(echo.number == 42);
+    signal_state_destroy(&echo);
+
+    signal_state_t nested;
+    signal_state_init(&nested);
+    install_signal(runtime, &nested);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const nestedWorker = new Worker('nested.js');"
+        "nestedWorker.onmessage = e => nativeSignal(e.data);",
+        "worker-nested.js",
+        NULL));
+    signal_state_pump(runtime, &nested);
+    CHECK(nested.number == 10);
+    signal_state_destroy(&nested);
+
+    signal_state_t error;
+    signal_state_init(&error);
+    install_signal(runtime, &error);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const brokenWorker = new Worker('broken.js');"
+        "brokenWorker.onerror = e => nativeSignal(e.message);",
+        "worker-error.js",
+        NULL));
+    signal_state_pump(runtime, &error);
+    CHECK(error.string != NULL);
+    signal_state_destroy(&error);
+
+    CHECK(qjsi_eval(
+        runtime,
+        "echoWorker.postMessage(() => {});",
+        "worker-clone-error.js",
+        NULL) == QJSI_ERROR_JS_EXCEPTION);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const stoppedWorker = new Worker('echo.js');"
+        "stoppedWorker.terminate();",
+        "worker-terminate.js",
+        NULL));
+}
+
+typedef struct wrong_thread_state {
+    qjsi_runtime_t *runtime;
+    qjsi_status_t status;
+} wrong_thread_state_t;
+
+static void *call_from_wrong_thread(void *opaque) {
+    wrong_thread_state_t *state = opaque;
+    state->status = qjsi_eval(
+        state->runtime, "1", "wrong-thread.js", NULL);
+    return NULL;
+}
+
+static void test_wrong_thread(qjsi_runtime_t *runtime) {
+    wrong_thread_state_t state = {.runtime = runtime};
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, call_from_wrong_thread, &state) == 0);
+    CHECK(pthread_join(thread, NULL) == 0);
+    CHECK(state.status == QJSI_ERROR_WRONG_THREAD);
 }
 
 int main(void) {
@@ -259,14 +384,26 @@ int main(void) {
     qjsi_runtime_config_t config = {
         .memory_limit_bytes = 32 * 1024 * 1024,
         .max_stack_bytes = 1024 * 1024,
+        .resolve_worker_script = worker_script_resolver,
     };
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
-    CHECK(!qjsi_runtime_is_js_thread(runtime));
+    CHECK(qjsi_runtime_is_js_thread(runtime));
     test_eval_and_values(runtime);
     test_host_function(runtime);
     test_host_object(runtime);
-    test_event_loop(runtime);
-    test_post(runtime);
+    test_event_loop(runtime, true);
+    test_post(runtime, true);
+    test_wrong_thread(runtime);
+    test_workers(runtime);
+    qjsi_runtime_destroy(runtime);
+
+    config.threading_mode = QJSI_THREADING_DEDICATED;
+    config.resolve_worker_script = NULL;
+    CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    CHECK(!qjsi_runtime_is_js_thread(runtime));
+    test_eval_and_values(runtime);
+    test_event_loop(runtime, false);
+    test_post(runtime, false);
     qjsi_runtime_destroy(runtime);
 
     for (int index = 0; index < 10; index++) {
