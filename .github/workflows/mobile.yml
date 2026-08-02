@@ -72,7 +72,7 @@ jobs:
         with:
           name: QJSI-xcframework
           path: ios/Artifacts/QJSI.xcframework
-          retention-days: 14
+          retention-days: 1
           if-no-files-found: error
 
   android:
@@ -96,6 +96,6 @@ jobs:
         with:
           name: QJSI-aar
           path: android/qjsi/build/outputs/aar/qjsi-release.aar
-          retention-days: 14
+          retention-days: 1
           if-no-files-found: error
           archive: false

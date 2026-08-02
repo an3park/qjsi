@@ -3,17 +3,13 @@ name: Core
 on:
   push:
     branches: [main]
-    paths:
-      - "core/**"
-      - "third_party/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/core.yml"
+    paths-ignore:
+      - ".agents/**"
+      - ".github/**"
+      - "**/*.md"
   pull_request:
-    paths:
-      - "core/**"
-      - "third_party/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/core.yml"
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +21,8 @@ permissions:
 
 jobs:
   test:
+    # Draft PRs still match `opened`; skip the job so no deploy/notify.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -54,6 +52,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   sanitizers:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
