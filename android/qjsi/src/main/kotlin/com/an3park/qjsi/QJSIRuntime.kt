@@ -81,15 +81,17 @@ public class QJSIRuntime(
 
     @Suppress("unused")
     private fun scheduleNativePump(delayMs: Long) {
+        val now = SystemClock.uptimeMillis()
+        val clampedDelay = delayMs.coerceAtLeast(0L).coerceAtMost(Long.MAX_VALUE - now)
+        val requestedAt = now + clampedDelay
         mainHandler.post {
             if (handle == 0L) return@post
-            val target = SystemClock.uptimeMillis() + max(delayMs, 0L)
-            if (target >= scheduledAt) return@post
+            if (requestedAt >= scheduledAt) return@post
             mainHandler.removeCallbacks(pumpRunnable)
-            scheduledAt = target
+            scheduledAt = requestedAt
             mainHandler.postDelayed(
                 pumpRunnable,
-                max(target - SystemClock.uptimeMillis(), 0L),
+                max(requestedAt - SystemClock.uptimeMillis(), 0L),
             )
         }
     }

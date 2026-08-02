@@ -1,7 +1,7 @@
 import Foundation
 import CQJSI
 
-public typealias QJSIWorkerScriptResolver = (String) -> String?
+public typealias QJSIWorkerScriptResolver = @Sendable (String) -> String?
 
 public struct QJSIError: Error, CustomStringConvertible {
     public let status: qjsi_status_t
@@ -23,6 +23,7 @@ public final class QJSIValue {
         self.handle = handle
         self.runtime = runtime
         self.owned = owned
+        runtime.track(self)
     }
 
     deinit {
@@ -31,7 +32,15 @@ public final class QJSIValue {
         }
     }
 
+    fileprivate func invalidate() {
+        if owned, let handle {
+            qjsi_value_release(handle)
+        }
+        handle = nil
+    }
+
     public func number() throws -> Double {
+        precondition(Thread.isMainThread, "QJSIValue must be used on the main thread")
         guard let handle else { throw runtime.stoppedError() }
         var result = 0.0
         try runtime.check(qjsi_to_number(handle, &result))
@@ -39,6 +48,7 @@ public final class QJSIValue {
     }
 
     public func string() throws -> String {
+        precondition(Thread.isMainThread, "QJSIValue must be used on the main thread")
         guard let handle else { throw runtime.stoppedError() }
         var pointer: UnsafeMutablePointer<CChar>?
         var length = 0
@@ -58,6 +68,14 @@ public final class QJSIValue {
         let result = handle
         handle = nil
         return result
+    }
+}
+
+private final class WeakValueBox {
+    weak var value: QJSIValue?
+
+    init(_ value: QJSIValue) {
+        self.value = value
     }
 }
 
@@ -82,7 +100,11 @@ private let hostFunctionBridge: qjsi_host_function_fn = {
     values.reserveCapacity(count)
     for index in 0..<count {
         if let handle = arguments?[index] {
-            values.append(QJSIValue(handle: handle, runtime: box.runtime, owned: false))
+            values.append(QJSIValue(
+                handle: qjsi_value_retain(handle)!,
+                runtime: box.runtime,
+                owned: true
+            ))
         }
     }
     return try? box.body(values)?.takeForTransfer()
@@ -140,6 +162,7 @@ public final class QJSIRuntime {
     private var bridgeContext: UnsafeMutableRawPointer?
     private var scheduledPump: DispatchWorkItem?
     private var scheduledDeadline: UInt64?
+    private var values: [WeakValueBox] = []
 
     public init(workerScriptResolver: QJSIWorkerScriptResolver? = nil) throws {
         precondition(Thread.isMainThread, "QJSIRuntime must be created on the main thread")
@@ -167,7 +190,22 @@ public final class QJSIRuntime {
     }
 
     deinit {
-        close()
+        if Thread.isMainThread {
+            close()
+        } else {
+            let runtime = handle
+            let context = bridgeContext
+            handle = nil
+            bridgeContext = nil
+            DispatchQueue.main.async {
+                if let runtime {
+                    qjsi_runtime_destroy(runtime)
+                }
+                if let context {
+                    Unmanaged<RuntimeBridgeBox>.fromOpaque(context).release()
+                }
+            }
+        }
     }
 
     public func close() {
@@ -175,6 +213,10 @@ public final class QJSIRuntime {
         scheduledPump?.cancel()
         scheduledPump = nil
         scheduledDeadline = nil
+        for box in values {
+            box.value?.invalidate()
+        }
+        values.removeAll()
         if let handle {
             qjsi_runtime_destroy(handle)
             self.handle = nil
@@ -247,12 +289,17 @@ public final class QJSIRuntime {
     }
 
     fileprivate func schedulePump(delayMilliseconds: Int64) {
+        let clampedMilliseconds = UInt64(
+            max(0, min(delayMilliseconds, Int64.max / 1_000_000))
+        )
+        let delay = clampedMilliseconds * 1_000_000
+        let now = DispatchTime.now().uptimeNanoseconds
+        let addition = now.addingReportingOverflow(delay)
+        let requestedDeadline = addition.overflow ? UInt64.max : addition.partialValue
         DispatchQueue.main.async { [weak self] in
             guard let self, self.handle != nil else { return }
-            let delay = UInt64(max(delayMilliseconds, 0)) * 1_000_000
-            let deadline = DispatchTime.now().uptimeNanoseconds + delay
             if let scheduledDeadline = self.scheduledDeadline,
-               scheduledDeadline <= deadline {
+               scheduledDeadline <= requestedDeadline {
                 return
             }
             self.scheduledPump?.cancel()
@@ -263,12 +310,21 @@ public final class QJSIRuntime {
                 _ = qjsi_runtime_pump(handle)
             }
             self.scheduledPump = work
-            self.scheduledDeadline = deadline
+            self.scheduledDeadline = requestedDeadline
+            let current = DispatchTime.now().uptimeNanoseconds
+            let remaining = requestedDeadline > current
+                ? requestedDeadline - current
+                : 0
             DispatchQueue.main.asyncAfter(
-                deadline: .now() + .nanoseconds(Int(min(delay, UInt64(Int.max)))),
+                deadline: .now() + .nanoseconds(Int(min(remaining, UInt64(Int.max)))),
                 execute: work
             )
         }
+    }
+
+    fileprivate func track(_ value: QJSIValue) {
+        values.removeAll { $0.value == nil }
+        values.append(WeakValueBox(value))
     }
 
     fileprivate func check(_ status: qjsi_status_t) throws {
