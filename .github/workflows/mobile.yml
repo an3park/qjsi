@@ -3,27 +3,13 @@ name: Mobile artifacts
 on:
   push:
     branches: [main]
-    paths:
-      - "core/**"
-      - "ios/**"
-      - "android/**"
-      - "samples/**"
-      - "scripts/**"
-      - "third_party/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/mobile.yml"
-      - ".github/actions/setup-android/**"
+    paths-ignore:
+      - ".agents/**"
+      - ".github/**"
+      - "**/*.md"
   pull_request:
-    paths:
-      - "core/**"
-      - "ios/**"
-      - "android/**"
-      - "samples/**"
-      - "scripts/**"
-      - "third_party/**"
-      - "CMakeLists.txt"
-      - ".github/workflows/mobile.yml"
-      - ".github/actions/setup-android/**"
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -35,6 +21,8 @@ permissions:
 
 jobs:
   ios:
+    # Draft PRs still match `opened`; skip the job so no deploy/notify.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -76,6 +64,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
