@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-"$ROOT/build/ios"}"
-OUTPUT="${OUTPUT:-"$ROOT/dist/QJSI.xcframework"}"
+OUTPUT="${OUTPUT:-"$ROOT/ios/Artifacts/QJSI.xcframework"}"
 DEPLOYMENT_TARGET="${IOS_DEPLOYMENT_TARGET:-13.0}"
 
 build_slice() {

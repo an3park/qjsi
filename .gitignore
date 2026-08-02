@@ -1,0 +1,9 @@
+/build/
+/build-*/
+/dist/
+/ios/Artifacts/
+/android/.gradle/
+/android/**/build/
+/android/local.properties
+*.xcuserstate
+.DS_Store

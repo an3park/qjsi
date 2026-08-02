@@ -29,7 +29,8 @@ struct ContentView: View {
                 do {
                     try runtime.installFunction("nativeLog", argumentCount: 1) {
                         values in
-                        output = try values.first?.string() ?? "undefined"
+                        let message = try values.first?.string() ?? "undefined"
+                        Task { @MainActor in output = message }
                         return nil
                     }
                     let result = try runtime.evaluate("""
