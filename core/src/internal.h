@@ -40,6 +40,8 @@ struct qjsi_runtime {
     qjsi_status_t startup_status;
     char *last_exception;
     qjsi_runtime_config_t config;
+    qjsi_module_loader_t module_loader;
+    bool has_module_loader;
 };
 
 struct qjsi_value {
@@ -64,5 +66,10 @@ void qjsi_event_loop_clear(qjsi_runtime_t *runtime);
 int64_t qjsi_event_loop_next_deadline(qjsi_runtime_t *runtime);
 void qjsi_event_loop_fire_due(qjsi_runtime_t *runtime);
 int64_t qjsi_monotonic_milliseconds(void);
+
+JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value);
+int qjsi_internal_set_import_meta(
+    qjsi_runtime_t *runtime, JSValueConst module_value, bool is_main);
+void qjsi_internal_clear_module_loader(qjsi_runtime_t *runtime);
 
 #endif

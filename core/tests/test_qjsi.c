@@ -253,6 +253,164 @@ static void test_post(qjsi_runtime_t *runtime) {
     signal_state_destroy(&state);
 }
 
+static void test_modules(qjsi_runtime_t *runtime) {
+    qjsi_value_t *namespace = NULL;
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "export const value = 21 * 2;\n"
+        "export default value + 1;\n",
+        "main.js",
+        &namespace));
+    CHECK(qjsi_value_type(namespace) == QJSI_TYPE_OBJECT);
+
+    qjsi_value_t *value = NULL;
+    CHECK_OK(qjsi_get_property(namespace, "value", &value));
+    double number = 0;
+    CHECK_OK(qjsi_to_number(value, &number));
+    CHECK(number == 42);
+    qjsi_value_release(value);
+
+    CHECK_OK(qjsi_get_property(namespace, "default", &value));
+    CHECK_OK(qjsi_to_number(value, &number));
+    CHECK(number == 43);
+    qjsi_value_release(value);
+    qjsi_value_release(namespace);
+
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "export const url = import.meta.url;\n"
+        "export const main = import.meta.main;\n",
+        "meta.js",
+        &namespace));
+    CHECK_OK(qjsi_get_property(namespace, "url", &value));
+    char *url = NULL;
+    CHECK_OK(qjsi_to_string(value, &url, NULL));
+    CHECK(strcmp(url, "file://meta.js") == 0);
+    qjsi_string_free(url);
+    qjsi_value_release(value);
+    CHECK_OK(qjsi_get_property(namespace, "main", &value));
+    bool is_main = false;
+    CHECK_OK(qjsi_to_bool(value, &is_main));
+    CHECK(is_main);
+    qjsi_value_release(value);
+    qjsi_value_release(namespace);
+
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "const delayed = await new Promise((resolve) => {"
+        "  setTimeout(() => resolve(9), 5);"
+        "});\n"
+        "export default delayed * 3;\n",
+        "await.js",
+        &namespace));
+    CHECK_OK(qjsi_get_property(namespace, "default", &value));
+    CHECK_OK(qjsi_to_number(value, &number));
+    CHECK(number == 27);
+    qjsi_value_release(value);
+    qjsi_value_release(namespace);
+}
+
+typedef struct memory_module_entry {
+    const char *name;
+    const char *source;
+} memory_module_entry_t;
+
+typedef struct memory_module_loader {
+    const memory_module_entry_t *entries;
+    size_t count;
+    int finalize_calls;
+} memory_module_loader_t;
+
+static qjsi_status_t memory_module_load(
+    qjsi_runtime_t *runtime,
+    const char *module_name,
+    char **out_source,
+    size_t *out_length,
+    void *user_data) {
+    (void)runtime;
+    memory_module_loader_t *loader = user_data;
+    for (size_t index = 0; index < loader->count; index++) {
+        if (strcmp(loader->entries[index].name, module_name) == 0) {
+            *out_source = strdup(loader->entries[index].source);
+            if (*out_source == NULL) {
+                return QJSI_ERROR_OUT_OF_MEMORY;
+            }
+            *out_length = strlen(*out_source);
+            return QJSI_OK;
+        }
+    }
+    return QJSI_ERROR_INVALID_ARGUMENT;
+}
+
+static void memory_module_finalize(void *user_data) {
+    memory_module_loader_t *loader = user_data;
+    loader->finalize_calls++;
+}
+
+static void test_module_loader(qjsi_runtime_t *runtime) {
+    static const memory_module_entry_t entries[] = {
+        {
+            .name = "math.js",
+            .source = "export const answer = 40;\nexport function add(a, b) { return a + b; }\n",
+        },
+        {
+            .name = "app.js",
+            .source =
+                "import { answer, add } from 'math.js';\n"
+                "export default add(answer, 2);\n"
+                "export const fromMeta = import.meta.url;\n",
+        },
+    };
+    memory_module_loader_t loader = {
+        .entries = entries,
+        .count = sizeof(entries) / sizeof(entries[0]),
+    };
+    qjsi_module_loader_t callbacks = {
+        .load = memory_module_load,
+        .user_data = &loader,
+        .finalize = memory_module_finalize,
+    };
+    CHECK_OK(qjsi_runtime_set_module_loader(runtime, &callbacks));
+
+    qjsi_value_t *namespace = NULL;
+    CHECK_OK(qjsi_import_module(runtime, "app.js", &namespace));
+    qjsi_value_t *value = NULL;
+    CHECK_OK(qjsi_get_property(namespace, "default", &value));
+    double number = 0;
+    CHECK_OK(qjsi_to_number(value, &number));
+    CHECK(number == 42);
+    qjsi_value_release(value);
+    qjsi_value_release(namespace);
+
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "import { answer } from 'math.js';\n"
+        "export default answer + 3;\n",
+        "entry.js",
+        &namespace));
+    CHECK_OK(qjsi_get_property(namespace, "default", &value));
+    CHECK_OK(qjsi_to_number(value, &number));
+    CHECK(number == 43);
+    qjsi_value_release(value);
+    qjsi_value_release(namespace);
+
+    signal_state_t dynamic;
+    signal_state_init(&dynamic);
+    install_signal(runtime, &dynamic);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "import('math.js').then((mod) => nativeSignal(mod.answer + 2));",
+        "dynamic.js",
+        NULL));
+    signal_state_wait(&dynamic);
+    CHECK(dynamic.number == 42);
+    signal_state_destroy(&dynamic);
+
+    CHECK_OK(qjsi_runtime_set_module_loader(runtime, NULL));
+    CHECK(loader.finalize_calls == 1);
+    CHECK(qjsi_import_module(runtime, "app.js", NULL) == QJSI_ERROR_JS_EXCEPTION);
+}
+
 int main(void) {
     CHECK(strcmp(qjsi_version_string(), "0.1.0") == 0);
     qjsi_runtime_t *runtime = NULL;
@@ -267,6 +425,8 @@ int main(void) {
     test_host_object(runtime);
     test_event_loop(runtime);
     test_post(runtime);
+    test_modules(runtime);
+    test_module_loader(runtime);
     qjsi_runtime_destroy(runtime);
 
     for (int index = 0; index < 10; index++) {

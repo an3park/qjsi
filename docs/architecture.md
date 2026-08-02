@@ -66,6 +66,7 @@ deinitializers.
 
 ## Deferred capabilities
 
-Version 0.1 does not install a module loader and does not expose networking or
-filesystem primitives. Those capabilities require an embedder-defined policy
-and asynchronous I/O integration, and will be designed separately.
+Version 0.1 does not expose networking or filesystem primitives. ES modules are
+supported through an embedder-provided loader: QJSI never reads module files
+itself. Those I/O capabilities require an embedder-defined policy and
+asynchronous integration, and will be designed separately.

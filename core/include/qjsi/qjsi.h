@@ -111,6 +111,57 @@ QJSI_API qjsi_status_t qjsi_eval(
     const char *filename,
     qjsi_value_t **out_value);
 
+/*
+ * Module loader callbacks run on the JS thread. normalize may be NULL to use
+ * QuickJS path normalization. load must produce a newly allocated UTF-8 source
+ * buffer that QJSI frees with free(). Set *out_length to the byte length, or
+ * leave it unchanged to use strlen(out_source).
+ */
+typedef qjsi_status_t (*qjsi_module_normalize_fn)(
+    qjsi_runtime_t *runtime,
+    const char *base_name,
+    const char *module_name,
+    char **out_normalized,
+    void *user_data);
+
+typedef qjsi_status_t (*qjsi_module_load_fn)(
+    qjsi_runtime_t *runtime,
+    const char *module_name,
+    char **out_source,
+    size_t *out_length,
+    void *user_data);
+
+typedef struct qjsi_module_loader {
+    qjsi_module_normalize_fn normalize;
+    qjsi_module_load_fn load;
+    void *user_data;
+    qjsi_host_object_finalize_fn finalize;
+} qjsi_module_loader_t;
+
+/* Install or replace the module loader. Pass NULL to clear it. */
+QJSI_API qjsi_status_t qjsi_runtime_set_module_loader(
+    qjsi_runtime_t *runtime,
+    const qjsi_module_loader_t *loader);
+
+/*
+ * Evaluate source as an ES module, await top-level evaluation, and return the
+ * module namespace object. Static and dynamic imports use the installed loader.
+ */
+QJSI_API qjsi_status_t qjsi_eval_module(
+    qjsi_runtime_t *runtime,
+    const char *source,
+    const char *filename,
+    qjsi_value_t **out_value);
+
+/*
+ * Load and evaluate a module by specifier through the installed loader, then
+ * return its namespace. Requires a module loader.
+ */
+QJSI_API qjsi_status_t qjsi_import_module(
+    qjsi_runtime_t *runtime,
+    const char *module_name,
+    qjsi_value_t **out_value);
+
 QJSI_API qjsi_value_t *qjsi_value_retain(qjsi_value_t *value);
 QJSI_API void qjsi_value_release(qjsi_value_t *value);
 QJSI_API qjsi_value_type_t qjsi_value_type(qjsi_value_t *value);

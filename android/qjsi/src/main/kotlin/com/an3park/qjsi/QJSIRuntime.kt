@@ -10,6 +10,14 @@ public fun interface QJSIHostFunction {
     public fun invoke(argument: String?): String?
 }
 
+public fun interface QJSIModuleLoader {
+    /**
+     * Called on the runtime's JavaScript thread to resolve module source.
+     * Return null when the module cannot be found.
+     */
+    public fun load(moduleName: String): String?
+}
+
 public class QJSIException(message: String) : RuntimeException(message)
 
 public class QJSIRuntime : Closeable {
@@ -22,6 +30,21 @@ public class QJSIRuntime : Closeable {
     ): String {
         checkOpen()
         return nativeEvaluate(handle, source, filename)
+    }
+
+    @Synchronized
+    public fun evaluateModule(
+        source: String,
+        filename: String = "<kotlin>",
+    ): String {
+        checkOpen()
+        return nativeEvaluateModule(handle, source, filename)
+    }
+
+    @Synchronized
+    public fun setModuleLoader(loader: QJSIModuleLoader?) {
+        checkOpen()
+        nativeSetModuleLoader(handle, loader)
     }
 
     @Synchronized
@@ -49,6 +72,15 @@ public class QJSIRuntime : Closeable {
         source: String,
         filename: String,
     ): String
+    private external fun nativeEvaluateModule(
+        handle: Long,
+        source: String,
+        filename: String,
+    ): String
+    private external fun nativeSetModuleLoader(
+        handle: Long,
+        loader: QJSIModuleLoader?,
+    )
     private external fun nativeInstallFunction(
         handle: Long,
         name: String,
