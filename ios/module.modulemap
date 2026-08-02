@@ -1,0 +1,4 @@
+module CQJSI {
+    header "qjsi.h"
+    export *
+}
