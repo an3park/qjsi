@@ -11,10 +11,8 @@ let package = Package(
         .executableTarget(
             name: "QJSISample",
             dependencies: [
-                .product(name: "QJSI", package: "QJSI"),
-            ],
-            path: ".",
-            exclude: ["Package.swift"]
+                .product(name: "QJSI", package: "ios"),
+            ]
         ),
     ]
 )
