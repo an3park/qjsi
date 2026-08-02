@@ -29,6 +29,8 @@ struct qjsi_worker {
     JSValue parent_object;
     uint32_t id;
     atomic_bool terminated;
+    bool owns_parent_object;
+    bool object_finalized;
     struct qjsi_worker *next;
 };
 
@@ -408,9 +410,9 @@ static void qjsi_worker_terminate(qjsi_worker_t *worker) {
     }
     if (worker->parent != NULL &&
         worker->parent->context != NULL &&
-        !JS_IsUndefined(worker->parent_object)) {
+        worker->owns_parent_object) {
         JS_FreeValue(worker->parent->context, worker->parent_object);
-        worker->parent_object = JS_UNDEFINED;
+        worker->owns_parent_object = false;
     }
 }
 
@@ -477,6 +479,7 @@ static JSValue qjsi_worker_constructor(
         free(worker);
         return JS_EXCEPTION;
     }
+    worker->owns_parent_object = true;
     JS_SetOpaque(worker->parent_object, worker);
     JS_SetPropertyStr(
         context,
@@ -605,26 +608,7 @@ static void qjsi_worker_finalizer(
     if (worker == NULL) {
         return;
     }
-    qjsi_runtime_t *parent = worker->parent;
-    if (parent != NULL) {
-        qjsi_worker_t **position = &parent->workers;
-        while (*position != NULL) {
-            if (*position == worker) {
-                *position = worker->next;
-                break;
-            }
-            position = &(*position)->next;
-        }
-        if (!atomic_exchange_explicit(
-                &worker->terminated, true, memory_order_acq_rel) &&
-            parent->worker_count > 0) {
-            parent->worker_count--;
-        }
-    }
-    if (worker->child != NULL) {
-        qjsi_runtime_destroy(worker->child);
-    }
-    free(worker);
+    worker->object_finalized = true;
 }
 
 qjsi_status_t qjsi_workers_install(qjsi_runtime_t *runtime) {
@@ -705,13 +689,13 @@ void qjsi_workers_shutdown(qjsi_runtime_t *runtime) {
             qjsi_runtime_destroy(worker->child);
             worker->child = NULL;
         }
-        bool retained_object = runtime->context != NULL &&
-            !JS_IsUndefined(worker->parent_object);
-        if (retained_object) {
+        if (runtime->context != NULL && !worker->object_finalized) {
             JS_SetOpaque(worker->parent_object, NULL);
-            JS_FreeValue(runtime->context, worker->parent_object);
-            free(worker);
         }
+        if (runtime->context != NULL && worker->owns_parent_object) {
+            JS_FreeValue(runtime->context, worker->parent_object);
+        }
+        free(worker);
         worker = next;
     }
 }
