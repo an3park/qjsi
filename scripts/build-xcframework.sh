@@ -30,7 +30,7 @@ build_slice() {
 rm -rf "$BUILD_DIR" "$OUTPUT"
 mkdir -p "$BUILD_DIR/headers" "$(dirname "$OUTPUT")"
 cp "$ROOT/core/include/qjsi/qjsi.h" "$BUILD_DIR/headers/qjsi.h"
-cp "$ROOT/ios/module.modulemap" "$BUILD_DIR/headers/module.modulemap"
+cp "$ROOT/ios/CQJSI.modulemap" "$BUILD_DIR/headers/module.modulemap"
 
 build_slice "device" "iphoneos" "arm64"
 build_slice "simulator" "iphonesimulator" "arm64;x86_64"
