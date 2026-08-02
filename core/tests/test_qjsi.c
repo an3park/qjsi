@@ -416,8 +416,8 @@ int main(void) {
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     CHECK(!qjsi_runtime_is_js_thread(runtime));
     test_eval_and_values(runtime);
-    test_event_loop(runtime, false);
     test_post(runtime, false);
+    test_event_loop(runtime, false);
     qjsi_runtime_destroy(runtime);
 
     config.threading_mode = QJSI_THREADING_CURRENT;
