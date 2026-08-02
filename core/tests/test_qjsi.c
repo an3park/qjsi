@@ -46,14 +46,17 @@ static void signal_state_destroy(signal_state_t *state) {
     pthread_mutex_destroy(&state->mutex);
 }
 
-static void signal_state_wait(signal_state_t *state) {
+static void signal_state_wait(signal_state_t *state, const char *label) {
     struct timespec deadline;
     clock_gettime(CLOCK_REALTIME, &deadline);
     deadline.tv_sec += 2;
     pthread_mutex_lock(&state->mutex);
     while (!state->called) {
-        CHECK(pthread_cond_timedwait(
-            &state->condition, &state->mutex, &deadline) == 0);
+        if (pthread_cond_timedwait(
+                &state->condition, &state->mutex, &deadline) != 0) {
+            fprintf(stderr, "Timed out waiting for %s\n", label);
+            CHECK(false);
+        }
     }
     pthread_mutex_unlock(&state->mutex);
 }
@@ -225,7 +228,7 @@ static void test_event_loop(qjsi_runtime_t *runtime, bool pump) {
     CHECK_OK(qjsi_eval(
         runtime, "setTimeout(() => nativeSignal(42), 10)", "timer.js", NULL));
     if (pump) signal_state_pump(runtime, &timer);
-    else signal_state_wait(&timer);
+    else signal_state_wait(&timer, "timer");
     CHECK(timer.on_js_thread && timer.number == 42);
     signal_state_destroy(&timer);
 
@@ -240,7 +243,7 @@ static void test_event_loop(qjsi_runtime_t *runtime, bool pump) {
         "microtasks.js",
         NULL));
     if (pump) signal_state_pump(runtime, &ordering);
-    else signal_state_wait(&ordering);
+    else signal_state_wait(&ordering, "microtask ordering");
     CHECK(ordering.string != NULL);
     CHECK(strcmp(ordering.string, "promise,microtask") == 0);
     signal_state_destroy(&ordering);
@@ -255,7 +258,7 @@ static void test_event_loop(qjsi_runtime_t *runtime, bool pump) {
         "interval.js",
         NULL));
     if (pump) signal_state_pump(runtime, &interval);
-    else signal_state_wait(&interval);
+    else signal_state_wait(&interval, "interval");
     struct timespec pause = {.tv_nsec = 20 * 1000 * 1000};
     nanosleep(&pause, NULL);
     pthread_mutex_lock(&interval.mutex);
@@ -269,7 +272,7 @@ static void test_post(qjsi_runtime_t *runtime, bool pump) {
     signal_state_init(&state);
     CHECK_OK(qjsi_runtime_post(runtime, posted_task, &state));
     if (pump) signal_state_pump(runtime, &state);
-    else signal_state_wait(&state);
+    else signal_state_wait(&state, "posted task");
     CHECK(state.on_js_thread);
     signal_state_destroy(&state);
 }
