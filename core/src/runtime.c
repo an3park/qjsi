@@ -896,10 +896,10 @@ static qjsi_status_t qjsi_new_host_function_task(
         return QJSI_ERROR_JS_EXCEPTION;
     }
     if (data->name != NULL) {
-        JS_DefinePropertyValue(
+        JS_DefinePropertyValueStr(
             runtime->context,
             function,
-            JS_ATOM_name,
+            "name",
             JS_NewString(runtime->context, data->name),
             JS_PROP_CONFIGURABLE);
     }
@@ -945,16 +945,16 @@ static JSValue qjsi_host_function_call(
         return JS_ThrowInternalError(context, "invalid QJSI host function");
     }
 
-    qjsi_value_t this_wrapper = {
-        .runtime = runtime,
-        .value = JS_DupValue(context, this_value),
-    };
-    atomic_init(&this_wrapper.references, 1);
+    qjsi_value_t *this_wrapper = qjsi_internal_wrap(
+        runtime, JS_DupValue(context, this_value));
+    if (this_wrapper == NULL) {
+        return JS_ThrowOutOfMemory(context);
+    }
     qjsi_value_t **arguments = NULL;
     if (argc > 0) {
         arguments = calloc((size_t)argc, sizeof(*arguments));
         if (arguments == NULL) {
-            JS_FreeValue(context, this_wrapper.value);
+            qjsi_value_release(this_wrapper);
             return JS_ThrowOutOfMemory(context);
         }
         for (int index = 0; index < argc; index++) {
@@ -965,20 +965,21 @@ static JSValue qjsi_host_function_call(
                     qjsi_value_release(arguments[previous]);
                 }
                 free(arguments);
-                JS_FreeValue(context, this_wrapper.value);
+                qjsi_value_release(this_wrapper);
                 return JS_ThrowOutOfMemory(context);
             }
         }
     }
 
     qjsi_value_t *returned = state->callback(
-        runtime, &this_wrapper, (size_t)argc, arguments, state->user_data);
+        runtime, this_wrapper, (size_t)argc, arguments, state->user_data);
     JSValue result = returned == NULL ? JS_UNDEFINED : qjsi_internal_duplicate(returned);
+    qjsi_value_release(returned);
     for (int index = 0; index < argc; index++) {
         qjsi_value_release(arguments[index]);
     }
     free(arguments);
-    JS_FreeValue(context, this_wrapper.value);
+    qjsi_value_release(this_wrapper);
     return result;
 }
 
@@ -1054,7 +1055,10 @@ static JSValue qjsi_host_object_get(
     qjsi_value_t *returned = state->callbacks.get(
         runtime, property, state->user_data);
     JS_FreeCString(context, property);
-    return returned == NULL ? JS_UNDEFINED : qjsi_internal_duplicate(returned);
+    JSValue result = returned == NULL
+        ? JS_UNDEFINED : qjsi_internal_duplicate(returned);
+    qjsi_value_release(returned);
+    return result;
 }
 
 static int qjsi_host_object_set(
@@ -1076,10 +1080,15 @@ static int qjsi_host_object_set(
     if (property == NULL) {
         return 0;
     }
-    qjsi_value_t wrapper = {.runtime = runtime, .value = (JSValue)value};
-    atomic_init(&wrapper.references, 1);
+    qjsi_value_t *wrapper = qjsi_internal_wrap(
+        runtime, JS_DupValue(context, value));
+    if (wrapper == NULL) {
+        JS_FreeCString(context, property);
+        return -1;
+    }
     bool result = state->callbacks.set(
-        runtime, property, &wrapper, state->user_data);
+        runtime, property, wrapper, state->user_data);
+    qjsi_value_release(wrapper);
     JS_FreeCString(context, property);
     return result ? 1 : 0;
 }

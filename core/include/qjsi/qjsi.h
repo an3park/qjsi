@@ -60,9 +60,9 @@ typedef struct qjsi_runtime_config {
 } qjsi_runtime_config_t;
 
 /*
- * Host callbacks run on the runtime's JS thread. A returned value is borrowed:
- * QJSI duplicates it before the callback returns. Return NULL to produce
- * JavaScript undefined.
+ * Host callbacks run on the runtime's JS thread. Ownership of a returned value
+ * transfers to QJSI. Retain a borrowed argument before returning it. Return
+ * NULL to produce JavaScript undefined.
  */
 typedef qjsi_value_t *(*qjsi_host_function_fn)(
     qjsi_runtime_t *runtime,
