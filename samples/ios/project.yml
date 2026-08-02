@@ -2,7 +2,7 @@ name: QJSISample
 options:
   bundleIdPrefix: com.an3park.qjsi
   deploymentTarget:
-    iOS: "13.0"
+    iOS: "14.0"
 packages:
   QJSI:
     path: ../../ios
