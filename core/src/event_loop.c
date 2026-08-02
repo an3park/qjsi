@@ -10,6 +10,7 @@ struct qjsi_timer {
     JSValue callback;
     int argc;
     JSValue *argv;
+    bool cancelled;
     struct qjsi_timer *next;
 };
 
@@ -109,6 +110,10 @@ static JSValue qjsi_clear_timer(
         return JS_UNDEFINED;
     }
     qjsi_timer_t **position = &runtime->timers;
+    if (runtime->active_timer != NULL && runtime->active_timer->id == id) {
+        runtime->active_timer->cancelled = true;
+        return JS_UNDEFINED;
+    }
     while (*position != NULL) {
         if ((*position)->id == id) {
             qjsi_timer_t *timer = *position;
@@ -198,11 +203,7 @@ void qjsi_event_loop_fire_due(qjsi_runtime_t *runtime) {
         timer->next = NULL;
 
         bool repeating = timer->interval > 0;
-        if (repeating) {
-            timer->deadline = now + timer->interval;
-            qjsi_timer_insert(runtime, timer);
-        }
-
+        runtime->active_timer = timer;
         JSValue result = JS_Call(
             runtime->context,
             timer->callback,
@@ -214,7 +215,11 @@ void qjsi_event_loop_fire_due(qjsi_runtime_t *runtime) {
         } else {
             JS_FreeValue(runtime->context, result);
         }
-        if (!repeating) {
+        runtime->active_timer = NULL;
+        if (repeating && !timer->cancelled) {
+            timer->deadline = now + timer->interval;
+            qjsi_timer_insert(runtime, timer);
+        } else {
             qjsi_timer_free(runtime, timer);
         }
         now = qjsi_monotonic_milliseconds();

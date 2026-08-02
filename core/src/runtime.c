@@ -974,7 +974,12 @@ static JSValue qjsi_host_function_call(
 
     qjsi_value_t *returned = state->callback(
         runtime, this_wrapper, (size_t)argc, arguments, state->user_data);
-    JSValue result = returned == NULL ? JS_UNDEFINED : qjsi_internal_duplicate(returned);
+    JSValue result = JS_UNDEFINED;
+    if (returned != NULL && returned->runtime != runtime) {
+        result = JS_ThrowTypeError(context, "host function returned a foreign value");
+    } else if (returned != NULL) {
+        result = qjsi_internal_duplicate(returned);
+    }
     qjsi_value_release(returned);
     for (int index = 0; index < argc; index++) {
         qjsi_value_release(arguments[index]);
@@ -1056,8 +1061,12 @@ static JSValue qjsi_host_object_get(
     qjsi_value_t *returned = state->callbacks.get(
         runtime, property, state->user_data);
     JS_FreeCString(context, property);
-    JSValue result = returned == NULL
-        ? JS_UNDEFINED : qjsi_internal_duplicate(returned);
+    JSValue result = JS_UNDEFINED;
+    if (returned != NULL && returned->runtime != runtime) {
+        result = JS_ThrowTypeError(context, "host object returned a foreign value");
+    } else if (returned != NULL) {
+        result = qjsi_internal_duplicate(returned);
+    }
     qjsi_value_release(returned);
     return result;
 }

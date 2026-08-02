@@ -28,6 +28,7 @@ typedef struct signal_state {
     pthread_mutex_t mutex;
     pthread_cond_t condition;
     bool called;
+    int calls;
     bool on_js_thread;
     double number;
     char *string;
@@ -84,6 +85,7 @@ static qjsi_value_t *signal_callback(
     signal_state_t *state = user_data;
     pthread_mutex_lock(&state->mutex);
     state->called = true;
+    state->calls++;
     state->on_js_thread = qjsi_runtime_is_js_thread(runtime);
     if (argc > 0 && qjsi_value_type(argv[0]) == QJSI_TYPE_NUMBER) {
         CHECK_OK(qjsi_to_number(argv[0], &state->number));
@@ -223,6 +225,23 @@ static void test_event_loop(qjsi_runtime_t *runtime) {
     CHECK(ordering.string != NULL);
     CHECK(strcmp(ordering.string, "promise,microtask") == 0);
     signal_state_destroy(&ordering);
+
+    signal_state_t interval;
+    signal_state_init(&interval);
+    install_signal(runtime, &interval);
+    CHECK_OK(qjsi_eval(runtime,
+        "const intervalId = setInterval(() => {"
+        "  clearInterval(intervalId); nativeSignal(1);"
+        "}, 1);",
+        "interval.js",
+        NULL));
+    signal_state_wait(&interval);
+    struct timespec pause = {.tv_nsec = 20 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+    pthread_mutex_lock(&interval.mutex);
+    CHECK(interval.calls == 1);
+    pthread_mutex_unlock(&interval.mutex);
+    signal_state_destroy(&interval);
 }
 
 static void test_post(qjsi_runtime_t *runtime) {

@@ -31,6 +31,7 @@ struct qjsi_runtime {
     qjsi_task_t *tasks_head;
     qjsi_task_t *tasks_tail;
     qjsi_timer_t *timers;
+    qjsi_timer_t *active_timer;
     uint32_t next_timer_id;
     JSClassID host_function_class;
     JSClassID host_object_class;
