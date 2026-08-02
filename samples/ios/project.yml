@@ -1,0 +1,21 @@
+name: QJSISample
+options:
+  bundleIdPrefix: com.an3park.qjsi
+  deploymentTarget:
+    iOS: "13.0"
+packages:
+  QJSI:
+    path: ../../ios
+targets:
+  QJSISample:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/QJSISample
+    dependencies:
+      - package: QJSI
+        product: QJSI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.an3park.qjsi.sample
+        GENERATE_INFOPLIST_FILE: YES
