@@ -1,0 +1,18 @@
+execute_process(
+    COMMAND "${NM}" -g --defined-only "${LIBRARY}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE symbols
+    ERROR_VARIABLE error
+)
+
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Could not inspect QJSI symbols: ${error}")
+endif()
+
+if(NOT symbols MATCHES "qjsi_runtime_create")
+    message(FATAL_ERROR "QJSI public symbols are missing from ${LIBRARY}")
+endif()
+
+if(symbols MATCHES "[ \t]_?JS_[A-Za-z0-9_]+")
+    message(FATAL_ERROR "QuickJS symbols leaked into the QJSI core archive")
+endif()

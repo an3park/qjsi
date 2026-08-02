@@ -8,3 +8,11 @@ endif()
 
 add_test(NAME qjsi_tests COMMAND qjsi_tests)
 set_tests_properties(qjsi_tests PROPERTIES TIMEOUT 20)
+
+add_test(
+    NAME qjsi_abi_symbols
+    COMMAND ${CMAKE_COMMAND}
+        -DLIBRARY=$<TARGET_FILE:qjsi>
+        -DNM=${CMAKE_NM}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/check_symbols.cmake
+)
