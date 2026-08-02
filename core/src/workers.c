@@ -705,12 +705,13 @@ void qjsi_workers_shutdown(qjsi_runtime_t *runtime) {
             qjsi_runtime_destroy(worker->child);
             worker->child = NULL;
         }
-        if (runtime->context != NULL &&
-            !JS_IsUndefined(worker->parent_object)) {
+        bool retained_object = runtime->context != NULL &&
+            !JS_IsUndefined(worker->parent_object);
+        if (retained_object) {
             JS_SetOpaque(worker->parent_object, NULL);
             JS_FreeValue(runtime->context, worker->parent_object);
+            free(worker);
         }
-        free(worker);
         worker = next;
     }
 }
