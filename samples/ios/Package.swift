@@ -5,13 +5,13 @@ let package = Package(
     name: "QJSISample",
     platforms: [.iOS(.v13)],
     dependencies: [
-        .package(path: "../../ios"),
+        .package(name: "qjsi-sdk", path: "../../ios"),
     ],
     targets: [
         .executableTarget(
             name: "QJSISample",
             dependencies: [
-                .product(name: "QJSI", package: "ios"),
+                .product(name: "QJSI", package: "qjsi-sdk"),
             ]
         ),
     ],
