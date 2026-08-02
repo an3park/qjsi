@@ -63,7 +63,7 @@ static JSValue qjsi_set_timer(
     }
     int64_t milliseconds = delay > (double)INT64_MAX
         ? INT64_MAX : (int64_t)delay;
-    timer->interval = repeating ? milliseconds : 0;
+    timer->interval = repeating ? (milliseconds > 0 ? milliseconds : 1) : 0;
     timer->deadline = qjsi_monotonic_milliseconds() + milliseconds;
     timer->callback = JS_DupValue(context, argv[0]);
     timer->argc = argc > 2 ? argc - 2 : 0;
