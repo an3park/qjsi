@@ -655,6 +655,12 @@ void qjsi_value_release(qjsi_value_t *value) {
         free(value);
         return;
     }
+    if (value->runtime->config.threading_mode == QJSI_THREADING_DEDICATED) {
+        qjsi_internal_dispatch(
+            value->runtime, qjsi_release_value_task, value);
+        free(value);
+        return;
+    }
     if (qjsi_internal_post(
             value->runtime,
             qjsi_release_value_task,
