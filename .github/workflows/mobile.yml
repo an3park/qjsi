@@ -18,7 +18,13 @@ jobs:
       - name: Build XCFramework
         run: ./scripts/build-xcframework.sh
       - name: Validate Swift package
-        run: swift build --package-path ios
+        working-directory: ios
+        run: >-
+          xcodebuild
+          -scheme QJSI
+          -destination "generic/platform=iOS Simulator"
+          -derivedDataPath .build/xcode
+          build
       - name: Inspect slices
         run: |
           test -d ios/Artifacts/QJSI.xcframework/ios-arm64

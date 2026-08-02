@@ -38,7 +38,8 @@ On macOS with Xcode installed:
 
 ```sh
 ./scripts/build-xcframework.sh
-swift build --package-path ios
+(cd ios && xcodebuild -scheme QJSI \
+  -destination "generic/platform=iOS Simulator" build)
 ```
 
 This creates `ios/Artifacts/QJSI.xcframework`. Add the local `ios` Swift
