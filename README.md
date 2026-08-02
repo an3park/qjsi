@@ -11,13 +11,14 @@ Native or C++.
 - Synchronous evaluation and native task dispatch
 - Reference-counted values, host functions, and host objects
 - Promises, `queueMicrotask`, `setTimeout`, and `setInterval`
+- ES modules with an embedder-provided loader (no built-in filesystem I/O)
 - iOS 13+ XCFramework with a Swift wrapper
 - Android API 24+ AAR with a Kotlin/JNI wrapper
 - `arm64` iOS devices, `arm64`/`x86_64` simulators, and Android
   `arm64-v8a`/`x86_64`
 
-ES module loading, networking, and filesystem APIs are intentionally deferred.
-Evaluated code runs as a classic script.
+Networking and filesystem APIs are intentionally deferred. Module source is
+supplied by the host through `qjsi_runtime_set_module_loader`.
 
 ## Build the portable core
 
@@ -53,6 +54,14 @@ try runtime.installFunction("nativeLog") { values in
 }
 let answer = try runtime.evaluate("nativeLog('ready'); 6 * 7")
 print(try answer.number())
+
+try runtime.setModuleLoader { name in
+    ["math.js": "export const answer = 40;"][name]
+}
+let module = try runtime.evaluateModule(
+    "import { answer } from 'math.js'; export default answer + 2;"
+)
+print(try module.property("default").number())
 ```
 
 ## Android
@@ -74,6 +83,15 @@ QJSIRuntime().use { runtime ->
         null
     }
     println(runtime.evaluate("nativeLog('ready'); 6 * 7"))
+
+    runtime.setModuleLoader { name ->
+        mapOf("math.js" to "export const answer = 40;")[name]
+    }
+    println(
+        runtime.evaluateModule(
+            "import { answer } from 'math.js'; export default answer + 2;"
+        )
+    )
 }
 ```
 

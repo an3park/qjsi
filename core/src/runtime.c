@@ -185,6 +185,7 @@ static void *qjsi_runtime_thread(void *opaque) {
 
     if (runtime->context != NULL) {
         qjsi_event_loop_clear(runtime);
+        qjsi_internal_clear_module_loader(runtime);
         JS_FreeContext(runtime->context);
         runtime->context = NULL;
     }
@@ -354,6 +355,7 @@ void qjsi_runtime_destroy(qjsi_runtime_t *runtime) {
     pthread_cond_broadcast(&runtime->condition);
     pthread_mutex_unlock(&runtime->mutex);
     pthread_join(runtime->thread, NULL);
+    qjsi_internal_clear_module_loader(runtime);
     pthread_cond_destroy(&runtime->condition);
     pthread_mutex_destroy(&runtime->mutex);
     free(runtime->last_exception);

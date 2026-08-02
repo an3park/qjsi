@@ -26,6 +26,52 @@ When evaluation fails, the status is `QJSI_ERROR_JS_EXCEPTION` and
 returned pointer remains owned by the runtime and is replaced by the next
 exception.
 
+## ES modules
+
+Install a loader before importing dependencies. The load callback returns a
+newly allocated UTF-8 source buffer that QJSI frees with `free()`.
+
+```c
+static qjsi_status_t load_module(
+    qjsi_runtime_t *runtime,
+    const char *module_name,
+    char **out_source,
+    size_t *out_length,
+    void *user_data) {
+    (void)runtime;
+    (void)user_data;
+    if (strcmp(module_name, "math.js") != 0) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_source = strdup("export const answer = 40;\n");
+    if (*out_source == NULL) {
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    *out_length = strlen(*out_source);
+    return QJSI_OK;
+}
+
+qjsi_module_loader_t loader = { .load = load_module };
+qjsi_runtime_set_module_loader(runtime, &loader);
+
+qjsi_value_t *ns = NULL;
+qjsi_eval_module(
+    runtime,
+    "import { answer } from 'math.js';\n"
+    "export default answer + 2;\n",
+    "main.js",
+    &ns);
+/* ns is the module namespace; read exports with qjsi_get_property */
+qjsi_value_release(ns);
+```
+
+`qjsi_eval_module` compiles and evaluates module source, awaits top-level
+evaluation (including top-level await that resolves through the event loop),
+and returns the module namespace. `qjsi_import_module` loads a module by
+specifier through the installed loader. Dynamic `import()` from classic scripts
+also uses that loader. Pass `NULL` to `qjsi_runtime_set_module_loader` to clear
+it and run its optional finalizer.
+
 ## Values
 
 Constructors and operations return owned `qjsi_value_t` references. Values

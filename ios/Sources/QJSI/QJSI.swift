@@ -49,6 +49,19 @@ public final class QJSIValue {
         ), as: UTF8.self)
     }
 
+    public func property(_ name: String) throws -> QJSIValue {
+        guard let handle else { throw runtime.stoppedError() }
+        var result: OpaquePointer?
+        try runtime.check(qjsi_get_property(handle, name, &result))
+        guard let result else {
+            throw QJSIError(
+                status: QJSI_ERROR_OUT_OF_MEMORY,
+                message: "QJSI returned no value"
+            )
+        }
+        return QJSIValue(handle: result, runtime: runtime)
+    }
+
     fileprivate func takeForTransfer() -> OpaquePointer? {
         guard owned else {
             return handle.map { qjsi_value_retain($0) }
@@ -72,6 +85,14 @@ private final class HostFunctionBox {
     }
 }
 
+private final class ModuleLoaderBox {
+    let body: (String) -> String?
+
+    init(body: @escaping (String) -> String?) {
+        self.body = body
+    }
+}
+
 private let hostFunctionBridge: qjsi_host_function_fn = {
     _, _, count, arguments, context in
     guard let context else { return nil }
@@ -89,6 +110,31 @@ private let hostFunctionBridge: qjsi_host_function_fn = {
 private let hostFunctionFinalizer: qjsi_host_object_finalize_fn = { context in
     guard let context else { return }
     Unmanaged<HostFunctionBox>.fromOpaque(context).release()
+}
+
+private let moduleLoadBridge: qjsi_module_load_fn = {
+    _, name, outSource, outLength, context in
+    guard let context, let name, let outSource else {
+        return QJSI_ERROR_INVALID_ARGUMENT
+    }
+    let box = Unmanaged<ModuleLoaderBox>.fromOpaque(context).takeUnretainedValue()
+    guard let source = box.body(String(cString: name)) else {
+        return QJSI_ERROR_INVALID_ARGUMENT
+    }
+    return source.withCString { pointer in
+        let copy = strdup(pointer)
+        guard let copy else { return QJSI_ERROR_OUT_OF_MEMORY }
+        outSource.pointee = copy
+        if let outLength {
+            outLength.pointee = strlen(copy)
+        }
+        return QJSI_OK
+    }
+}
+
+private let moduleLoaderFinalizer: qjsi_host_object_finalize_fn = { context in
+    guard let context else { return }
+    Unmanaged<ModuleLoaderBox>.fromOpaque(context).release()
 }
 
 public final class QJSIRuntime {
@@ -132,6 +178,44 @@ public final class QJSIRuntime {
             )
         }
         return QJSIValue(handle: value, runtime: self)
+    }
+
+    public func evaluateModule(
+        _ source: String,
+        filename: String = "<swift>"
+    ) throws -> QJSIValue {
+        guard let handle else { throw stoppedError() }
+        var value: OpaquePointer?
+        let status = qjsi_eval_module(handle, source, filename, &value)
+        try check(status)
+        guard let value else {
+            throw QJSIError(
+                status: QJSI_ERROR_OUT_OF_MEMORY,
+                message: "QJSI returned no value"
+            )
+        }
+        return QJSIValue(handle: value, runtime: self)
+    }
+
+    public func setModuleLoader(_ body: @escaping (String) -> String?) throws {
+        guard let handle else { throw stoppedError() }
+        let box = Unmanaged.passRetained(ModuleLoaderBox(body: body))
+        var loader = qjsi_module_loader_t(
+            normalize: nil,
+            load: moduleLoadBridge,
+            user_data: box.toOpaque(),
+            finalize: moduleLoaderFinalizer
+        )
+        let status = qjsi_runtime_set_module_loader(handle, &loader)
+        if status != QJSI_OK {
+            box.release()
+            try check(status)
+        }
+    }
+
+    public func clearModuleLoader() throws {
+        guard let handle else { throw stoppedError() }
+        try check(qjsi_runtime_set_module_loader(handle, nil))
     }
 
     public func number(_ value: Double) throws -> QJSIValue {
