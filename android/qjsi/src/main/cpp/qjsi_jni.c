@@ -29,7 +29,11 @@ static JNIEnv *qjsi_get_env(JavaVM *vm, bool *attached) {
     *attached = false;
     jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
     if (status == JNI_EDETACHED) {
+#if defined(__ANDROID__)
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) {
+#else
         if ((*vm)->AttachCurrentThread(vm, (void **)&env, NULL) != JNI_OK) {
+#endif
             return NULL;
         }
         *attached = true;
