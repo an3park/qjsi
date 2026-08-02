@@ -1,6 +1,10 @@
 package com.an3park.qjsi
 
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import java.io.Closeable
+import kotlin.math.max
 
 public fun interface QJSIHostFunction {
     /**
@@ -10,29 +14,56 @@ public fun interface QJSIHostFunction {
     public fun invoke(argument: String?): String?
 }
 
+public fun interface QJSIWorkerScriptResolver {
+    /**
+     * Returns the classic JavaScript source associated with [specifier].
+     * This callback may run on a dedicated worker thread for nested workers.
+     */
+    public fun resolve(specifier: String): String?
+}
+
 public class QJSIException(message: String) : RuntimeException(message)
 
-public class QJSIRuntime : Closeable {
-    private var handle: Long = nativeCreate()
+public class QJSIRuntime(
+    private val workerScriptResolver: QJSIWorkerScriptResolver? = null,
+) : Closeable {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var scheduledAt: Long = Long.MAX_VALUE
+    private var handle: Long = 0L
+    private val pumpRunnable = Runnable {
+        scheduledAt = Long.MAX_VALUE
+        if (handle != 0L) {
+            nativePump(handle)
+        }
+    }
+    init {
+        checkMainThread()
+        handle = nativeCreate()
+    }
 
     @Synchronized
     public fun evaluate(
         source: String,
         filename: String = "<kotlin>",
     ): String {
+        checkMainThread()
         checkOpen()
         return nativeEvaluate(handle, source, filename)
     }
 
     @Synchronized
     public fun installFunction(name: String, callback: QJSIHostFunction) {
+        checkMainThread()
         checkOpen()
         nativeInstallFunction(handle, name, callback)
     }
 
     @Synchronized
     override fun close() {
+        checkMainThread()
         if (handle != 0L) {
+            mainHandler.removeCallbacks(pumpRunnable)
+            scheduledAt = Long.MAX_VALUE
             nativeDestroy(handle)
             handle = 0L
         }
@@ -42,8 +73,34 @@ public class QJSIRuntime : Closeable {
         check(handle != 0L) { "QJSI runtime is closed" }
     }
 
+    private fun checkMainThread() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "QJSIRuntime must be used on the Android main thread"
+        }
+    }
+
+    @Suppress("unused")
+    private fun scheduleNativePump(delayMs: Long) {
+        mainHandler.post {
+            if (handle == 0L) return@post
+            val target = SystemClock.uptimeMillis() + max(delayMs, 0L)
+            if (target >= scheduledAt) return@post
+            mainHandler.removeCallbacks(pumpRunnable)
+            scheduledAt = target
+            mainHandler.postDelayed(
+                pumpRunnable,
+                max(target - SystemClock.uptimeMillis(), 0L),
+            )
+        }
+    }
+
+    @Suppress("unused")
+    private fun resolveWorkerScript(specifier: String): String? =
+        workerScriptResolver?.resolve(specifier)
+
     private external fun nativeCreate(): Long
     private external fun nativeDestroy(handle: Long)
+    private external fun nativePump(handle: Long)
     private external fun nativeEvaluate(
         handle: Long,
         source: String,

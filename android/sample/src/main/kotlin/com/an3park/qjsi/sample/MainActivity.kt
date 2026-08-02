@@ -14,15 +14,24 @@ class MainActivity : Activity() {
         output = TextView(this).apply { text = "Starting QJSI…" }
         setContentView(output)
 
-        runtime = QJSIRuntime()
+        runtime = QJSIRuntime { specifier ->
+            if (specifier == "worker.js") {
+                "onmessage = event => postMessage(event.data * 2);"
+            } else {
+                null
+            }
+        }
         runtime.installFunction("nativeLog") { message ->
-            runOnUiThread { output.text = message ?: "undefined" }
+            output.text = message ?: "undefined"
             null
         }
         val result = runtime.evaluate(
             """
             Promise.resolve().then(() => nativeLog("promise ready"));
             setTimeout(() => nativeLog("timer ready"), 25);
+            const worker = new Worker("worker.js");
+            worker.onmessage = event => nativeLog("worker: " + event.data);
+            worker.postMessage(21);
             6 * 7
             """.trimIndent(),
             "sample.js",

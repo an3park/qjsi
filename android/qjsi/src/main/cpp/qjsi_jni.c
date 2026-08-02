@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "qjsi/qjsi.h"
 
@@ -9,6 +10,14 @@ typedef struct qjsi_java_host_function {
     jobject callback;
     jmethodID invoke;
 } qjsi_java_host_function_t;
+
+typedef struct qjsi_java_runtime {
+    qjsi_runtime_t *runtime;
+    JavaVM *vm;
+    jobject instance;
+    jmethodID schedule_pump;
+    jmethodID resolve_worker_script;
+} qjsi_java_runtime_t;
 
 static void qjsi_throw(JNIEnv *env, qjsi_runtime_t *runtime, qjsi_status_t status) {
     jclass exception_class = (*env)->FindClass(
@@ -41,6 +50,73 @@ static JNIEnv *qjsi_get_env(JavaVM *vm, bool *attached) {
         return NULL;
     }
     return env;
+}
+
+static void qjsi_java_wake(
+    qjsi_runtime_t *runtime, int64_t delay_ms, void *user_data) {
+    (void)runtime;
+    qjsi_java_runtime_t *wrapper = user_data;
+    bool attached = false;
+    JNIEnv *env = qjsi_get_env(wrapper->vm, &attached);
+    if (env != NULL) {
+        (*env)->CallVoidMethod(
+            env, wrapper->instance, wrapper->schedule_pump, (jlong)delay_ms);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+    }
+    if (attached) {
+        (*wrapper->vm)->DetachCurrentThread(wrapper->vm);
+    }
+}
+
+static qjsi_status_t qjsi_java_resolve_worker(
+    qjsi_runtime_t *runtime,
+    const char *specifier,
+    char **out_source,
+    size_t *out_length,
+    void *user_data) {
+    (void)runtime;
+    qjsi_java_runtime_t *wrapper = user_data;
+    *out_source = NULL;
+    *out_length = 0;
+    bool attached = false;
+    JNIEnv *env = qjsi_get_env(wrapper->vm, &attached);
+    if (env == NULL) {
+        return QJSI_ERROR_RUNTIME_STOPPED;
+    }
+    jstring name = (*env)->NewStringUTF(env, specifier);
+    jstring source = name == NULL ? NULL : (jstring)(*env)->CallObjectMethod(
+        env, wrapper->instance, wrapper->resolve_worker_script, name);
+    if (name != NULL) {
+        (*env)->DeleteLocalRef(env, name);
+    }
+    qjsi_status_t status = QJSI_ERROR_INVALID_ARGUMENT;
+    if (!(*env)->ExceptionCheck(env) && source != NULL) {
+        const char *characters = (*env)->GetStringUTFChars(env, source, NULL);
+        if (characters != NULL) {
+            size_t length = strlen(characters);
+            char *copy = malloc(length + 1);
+            if (copy != NULL) {
+                memcpy(copy, characters, length + 1);
+                *out_source = copy;
+                *out_length = length;
+                status = QJSI_OK;
+            } else {
+                status = QJSI_ERROR_OUT_OF_MEMORY;
+            }
+            (*env)->ReleaseStringUTFChars(env, source, characters);
+        }
+    } else if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+    if (source != NULL) {
+        (*env)->DeleteLocalRef(env, source);
+    }
+    if (attached) {
+        (*wrapper->vm)->DetachCurrentThread(wrapper->vm);
+    }
+    return status;
 }
 
 static qjsi_value_t *qjsi_java_host_callback(
@@ -102,29 +178,81 @@ static void qjsi_java_host_finalize(void *user_data) {
 
 JNIEXPORT jlong JNICALL
 Java_com_an3park_qjsi_QJSIRuntime_nativeCreate(JNIEnv *env, jobject instance) {
-    (void)instance;
-    qjsi_runtime_t *runtime = NULL;
-    qjsi_status_t status = qjsi_runtime_create(NULL, &runtime);
-    if (status != QJSI_OK) {
-        qjsi_throw(env, runtime, status);
+    qjsi_java_runtime_t *wrapper = calloc(1, sizeof(*wrapper));
+    if (wrapper == NULL) {
+        qjsi_throw(env, NULL, QJSI_ERROR_OUT_OF_MEMORY);
         return 0;
     }
-    return (jlong)(intptr_t)runtime;
+    if ((*env)->GetJavaVM(env, &wrapper->vm) != JNI_OK) {
+        free(wrapper);
+        qjsi_throw(env, NULL, QJSI_ERROR_RUNTIME_STOPPED);
+        return 0;
+    }
+    wrapper->instance = (*env)->NewGlobalRef(env, instance);
+    jclass runtime_class = (*env)->GetObjectClass(env, instance);
+    wrapper->schedule_pump = (*env)->GetMethodID(
+        env, runtime_class, "scheduleNativePump", "(J)V");
+    wrapper->resolve_worker_script = (*env)->GetMethodID(
+        env,
+        runtime_class,
+        "resolveWorkerScript",
+        "(Ljava/lang/String;)Ljava/lang/String;");
+    (*env)->DeleteLocalRef(env, runtime_class);
+    if (wrapper->instance == NULL || wrapper->schedule_pump == NULL ||
+        wrapper->resolve_worker_script == NULL) {
+        if (wrapper->instance != NULL) {
+            (*env)->DeleteGlobalRef(env, wrapper->instance);
+        }
+        free(wrapper);
+        return 0;
+    }
+    qjsi_runtime_config_t config = {
+        .threading_mode = QJSI_THREADING_CURRENT,
+        .on_wake = qjsi_java_wake,
+        .resolve_worker_script = qjsi_java_resolve_worker,
+        .user_data = wrapper,
+    };
+    qjsi_status_t status = qjsi_runtime_create(&config, &wrapper->runtime);
+    if (status != QJSI_OK) {
+        (*env)->DeleteGlobalRef(env, wrapper->instance);
+        free(wrapper);
+        qjsi_throw(env, NULL, status);
+        return 0;
+    }
+    return (jlong)(intptr_t)wrapper;
 }
 
 JNIEXPORT void JNICALL
 Java_com_an3park_qjsi_QJSIRuntime_nativeDestroy(
     JNIEnv *env, jobject instance, jlong handle) {
-    (void)env;
     (void)instance;
-    qjsi_runtime_destroy((qjsi_runtime_t *)(intptr_t)handle);
+    qjsi_java_runtime_t *wrapper = (qjsi_java_runtime_t *)(intptr_t)handle;
+    if (wrapper != NULL) {
+        qjsi_runtime_destroy(wrapper->runtime);
+        (*env)->DeleteGlobalRef(env, wrapper->instance);
+        free(wrapper);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_an3park_qjsi_QJSIRuntime_nativePump(
+    JNIEnv *env, jobject instance, jlong handle) {
+    (void)instance;
+    qjsi_java_runtime_t *wrapper = (qjsi_java_runtime_t *)(intptr_t)handle;
+    qjsi_status_t status = wrapper == NULL
+        ? QJSI_ERROR_INVALID_ARGUMENT
+        : qjsi_runtime_pump(wrapper->runtime);
+    if (status != QJSI_OK && status != QJSI_ERROR_RUNTIME_STOPPED) {
+        qjsi_throw(env, wrapper == NULL ? NULL : wrapper->runtime, status);
+    }
 }
 
 JNIEXPORT jstring JNICALL
 Java_com_an3park_qjsi_QJSIRuntime_nativeEvaluate(
     JNIEnv *env, jobject instance, jlong handle, jstring source, jstring filename) {
     (void)instance;
-    qjsi_runtime_t *runtime = (qjsi_runtime_t *)(intptr_t)handle;
+    qjsi_java_runtime_t *wrapper = (qjsi_java_runtime_t *)(intptr_t)handle;
+    qjsi_runtime_t *runtime = wrapper == NULL ? NULL : wrapper->runtime;
     if (runtime == NULL || source == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return NULL;
@@ -171,7 +299,8 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeInstallFunction(
     jstring name,
     jobject callback) {
     (void)instance;
-    qjsi_runtime_t *runtime = (qjsi_runtime_t *)(intptr_t)handle;
+    qjsi_java_runtime_t *wrapper = (qjsi_java_runtime_t *)(intptr_t)handle;
+    qjsi_runtime_t *runtime = wrapper == NULL ? NULL : wrapper->runtime;
     if (runtime == NULL || name == NULL || callback == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return;

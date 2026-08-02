@@ -1,6 +1,8 @@
 import Foundation
 import CQJSI
 
+public typealias QJSIWorkerScriptResolver = (String) -> String?
+
 public struct QJSIError: Error, CustomStringConvertible {
     public let status: qjsi_status_t
     public let message: String
@@ -91,19 +93,77 @@ private let hostFunctionFinalizer: qjsi_host_object_finalize_fn = { context in
     Unmanaged<HostFunctionBox>.fromOpaque(context).release()
 }
 
+private final class RuntimeBridgeBox {
+    weak var runtime: QJSIRuntime?
+    let resolver: QJSIWorkerScriptResolver?
+
+    init(resolver: QJSIWorkerScriptResolver?) {
+        self.resolver = resolver
+    }
+}
+
+private let runtimeWakeBridge: qjsi_wake_fn = { _, delayMilliseconds, context in
+    guard let context else { return }
+    let box = Unmanaged<RuntimeBridgeBox>.fromOpaque(context).takeUnretainedValue()
+    box.runtime?.schedulePump(delayMilliseconds: delayMilliseconds)
+}
+
+private let workerResolverBridge: qjsi_worker_script_resolver_fn = {
+    _, specifier, outputSource, outputLength, context in
+    guard
+        let specifier,
+        let outputSource,
+        let context
+    else {
+        return QJSI_ERROR_INVALID_ARGUMENT
+    }
+    let box = Unmanaged<RuntimeBridgeBox>.fromOpaque(context).takeUnretainedValue()
+    guard let source = box.resolver?(String(cString: specifier)) else {
+        return QJSI_ERROR_INVALID_ARGUMENT
+    }
+    let bytes = Array(source.utf8) + [0]
+    guard let allocation = malloc(bytes.count) else {
+        return QJSI_ERROR_OUT_OF_MEMORY
+    }
+    bytes.withUnsafeBytes { buffer in
+        if let baseAddress = buffer.baseAddress {
+            memcpy(allocation, baseAddress, bytes.count)
+        }
+    }
+    outputSource.pointee = allocation.assumingMemoryBound(to: CChar.self)
+    outputLength?.pointee = bytes.count - 1
+    return QJSI_OK
+}
+
 public final class QJSIRuntime {
     fileprivate var handle: OpaquePointer?
+    private var bridgeContext: UnsafeMutableRawPointer?
+    private var scheduledPump: DispatchWorkItem?
+    private var scheduledDeadline: UInt64?
 
-    public init() throws {
+    public init(workerScriptResolver: QJSIWorkerScriptResolver? = nil) throws {
+        precondition(Thread.isMainThread, "QJSIRuntime must be created on the main thread")
+        let bridge = Unmanaged.passRetained(
+            RuntimeBridgeBox(resolver: workerScriptResolver)
+        )
+        bridgeContext = bridge.toOpaque()
+        var config = qjsi_runtime_config_t()
+        config.threading_mode = QJSI_THREADING_CURRENT
+        config.on_wake = runtimeWakeBridge
+        config.resolve_worker_script = workerResolverBridge
+        config.user_data = bridgeContext
         var runtime: OpaquePointer?
-        let status = qjsi_runtime_create(nil, &runtime)
+        let status = qjsi_runtime_create(&config, &runtime)
         guard status == QJSI_OK, let runtime else {
+            bridge.release()
+            bridgeContext = nil
             throw QJSIError(
                 status: status,
                 message: String(cString: qjsi_status_string(status))
             )
         }
         handle = runtime
+        bridge.takeUnretainedValue().runtime = self
     }
 
     deinit {
@@ -111,9 +171,17 @@ public final class QJSIRuntime {
     }
 
     public func close() {
+        precondition(Thread.isMainThread, "QJSIRuntime must be closed on the main thread")
+        scheduledPump?.cancel()
+        scheduledPump = nil
+        scheduledDeadline = nil
         if let handle {
             qjsi_runtime_destroy(handle)
             self.handle = nil
+        }
+        if let bridgeContext {
+            Unmanaged<RuntimeBridgeBox>.fromOpaque(bridgeContext).release()
+            self.bridgeContext = nil
         }
     }
 
@@ -121,6 +189,7 @@ public final class QJSIRuntime {
         _ source: String,
         filename: String = "<swift>"
     ) throws -> QJSIValue {
+        precondition(Thread.isMainThread, "QJSIRuntime must be used on the main thread")
         guard let handle else { throw stoppedError() }
         var value: OpaquePointer?
         let status = qjsi_eval(handle, source, filename, &value)
@@ -135,6 +204,7 @@ public final class QJSIRuntime {
     }
 
     public func number(_ value: Double) throws -> QJSIValue {
+        precondition(Thread.isMainThread, "QJSIRuntime must be used on the main thread")
         guard let handle else { throw stoppedError() }
         var result: OpaquePointer?
         try check(qjsi_new_number(handle, value, &result))
@@ -142,6 +212,7 @@ public final class QJSIRuntime {
     }
 
     public func string(_ value: String) throws -> QJSIValue {
+        precondition(Thread.isMainThread, "QJSIRuntime must be used on the main thread")
         guard let handle else { throw stoppedError() }
         var result: OpaquePointer?
         try check(qjsi_new_string(handle, value, &result))
@@ -153,6 +224,7 @@ public final class QJSIRuntime {
         argumentCount: Int32 = 0,
         body: @escaping ([QJSIValue]) throws -> QJSIValue?
     ) throws {
+        precondition(Thread.isMainThread, "QJSIRuntime must be used on the main thread")
         guard let handle else { throw stoppedError() }
         let box = Unmanaged.passRetained(HostFunctionBox(runtime: self, body: body))
         var function: OpaquePointer?
@@ -172,6 +244,31 @@ public final class QJSIRuntime {
         }
         defer { qjsi_value_release(function) }
         try check(qjsi_set_global(handle, name, function))
+    }
+
+    fileprivate func schedulePump(delayMilliseconds: Int64) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.handle != nil else { return }
+            let delay = UInt64(max(delayMilliseconds, 0)) * 1_000_000
+            let deadline = DispatchTime.now().uptimeNanoseconds + delay
+            if let scheduledDeadline = self.scheduledDeadline,
+               scheduledDeadline <= deadline {
+                return
+            }
+            self.scheduledPump?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, let handle = self.handle else { return }
+                self.scheduledPump = nil
+                self.scheduledDeadline = nil
+                _ = qjsi_runtime_pump(handle)
+            }
+            self.scheduledPump = work
+            self.scheduledDeadline = deadline
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + .nanoseconds(Int(min(delay, UInt64(Int.max)))),
+                execute: work
+            )
+        }
     }
 
     fileprivate func check(_ status: qjsi_status_t) throws {
