@@ -1,0 +1,79 @@
+name: Mobile artifacts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build XCFramework
+        run: ./scripts/build-xcframework.sh
+      - name: Validate Swift package
+        working-directory: ios
+        run: >-
+          xcodebuild
+          -scheme QJSI
+          -destination "generic/platform=iOS Simulator"
+          -derivedDataPath .build/xcode
+          build
+      - name: Build iOS sample
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec samples/ios/project.yml
+          xcodebuild \
+            -project samples/ios/QJSISample.xcodeproj \
+            -scheme QJSISample \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/ios-sample \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Inspect slices
+        run: |
+          test -d ios/Artifacts/QJSI.xcframework/ios-arm64
+          test -d ios/Artifacts/QJSI.xcframework/ios-arm64_x86_64-simulator
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QJSI-xcframework
+          path: ios/Artifacts/QJSI.xcframework
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.5.0"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android toolchain
+        run: >-
+          sdkmanager
+          "platforms;android-36"
+          "build-tools;36.0.0"
+          "ndk;28.2.13676358"
+          "cmake;3.22.1"
+      - name: Build AAR and sample
+        run: gradle -p android :qjsi:assembleRelease :sample:assembleDebug
+      - name: Validate AAR ABIs
+        run: |
+          unzip -l android/qjsi/build/outputs/aar/qjsi-release.aar > aar-contents.txt
+          grep "jni/arm64-v8a/libqjsi_jni.so" aar-contents.txt
+          grep "jni/x86_64/libqjsi_jni.so" aar-contents.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QJSI-aar
+          path: android/qjsi/build/outputs/aar/qjsi-release.aar

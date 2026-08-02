@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: ./scripts/build-xcframework.sh
+      - name: Package XCFramework and notices
+        run: |
+          mkdir -p staging
+          cp -R ios/Artifacts/QJSI.xcframework staging/
+          cp THIRD_PARTY_NOTICES.md third_party/quickjs-ng/LICENSE staging/
+          ditto -c -k --sequesterRsrc --keepParent staging QJSI-xcframework.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: QJSI-xcframework.zip
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.5.0"
+      - uses: android-actions/setup-android@v3
+      - run: >-
+          sdkmanager
+          "platforms;android-36"
+          "build-tools;36.0.0"
+          "ndk;28.2.13676358"
+          "cmake;3.22.1"
+      - run: gradle -p android :qjsi:assembleRelease
+      - name: Stage AAR and notices
+        run: |
+          cp android/qjsi/build/outputs/aar/qjsi-release.aar QJSI.aar
+          zip -j QJSI-android-notices.zip THIRD_PARTY_NOTICES.md third_party/quickjs-ng/LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: |
+            QJSI.aar
+            QJSI-android-notices.zip
+
+  publish:
+    needs: [ios, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - name: Create checksums
+        working-directory: release
+        run: sha256sum QJSI-xcframework.zip QJSI.aar QJSI-android-notices.zip > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/QJSI-xcframework.zip
+            release/QJSI.aar
+            release/QJSI-android-notices.zip
+            release/SHA256SUMS

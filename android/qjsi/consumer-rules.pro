@@ -1,0 +1,2 @@
+-keep class com.an3park.qjsi.QJSIRuntime { *; }
+-keep class com.an3park.qjsi.QJSIException { *; }
