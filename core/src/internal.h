@@ -14,6 +14,7 @@ typedef qjsi_status_t (*qjsi_internal_task_fn)(qjsi_runtime_t *runtime, void *da
 typedef struct qjsi_task {
     qjsi_internal_task_fn function;
     void *data;
+    void (*destroy_data)(void *data);
     bool synchronous;
     bool done;
     qjsi_status_t status;
@@ -21,6 +22,7 @@ typedef struct qjsi_task {
 } qjsi_task_t;
 
 typedef struct qjsi_timer qjsi_timer_t;
+typedef struct qjsi_worker qjsi_worker_t;
 
 struct qjsi_runtime {
     JSRuntime *js_runtime;
@@ -35,6 +37,13 @@ struct qjsi_runtime {
     uint32_t next_timer_id;
     JSClassID host_function_class;
     JSClassID host_object_class;
+    JSClassID worker_class;
+    qjsi_worker_t *workers;
+    qjsi_worker_t *worker_scope;
+    uint32_t worker_count;
+    uint32_t next_worker_id;
+    unsigned turn_depth;
+    bool thread_started;
     bool ready;
     bool stopping;
     qjsi_status_t startup_status;
@@ -52,17 +61,28 @@ qjsi_status_t qjsi_internal_dispatch(
     qjsi_runtime_t *runtime,
     qjsi_internal_task_fn function,
     void *data);
+qjsi_status_t qjsi_internal_post(
+    qjsi_runtime_t *runtime,
+    qjsi_internal_task_fn function,
+    void *data,
+    void (*destroy_data)(void *data));
 
 qjsi_value_t *qjsi_internal_wrap(qjsi_runtime_t *runtime, JSValue value);
 JSValue qjsi_internal_duplicate(qjsi_value_t *value);
 void qjsi_internal_capture_exception(qjsi_runtime_t *runtime);
 void qjsi_internal_report_exception(qjsi_runtime_t *runtime);
 void qjsi_internal_drain_jobs(qjsi_runtime_t *runtime);
+void qjsi_internal_notify_wake(qjsi_runtime_t *runtime, int64_t delay_ms);
+void qjsi_internal_request_stop(qjsi_runtime_t *runtime);
 
 qjsi_status_t qjsi_event_loop_install(qjsi_runtime_t *runtime);
 void qjsi_event_loop_clear(qjsi_runtime_t *runtime);
 int64_t qjsi_event_loop_next_deadline(qjsi_runtime_t *runtime);
 void qjsi_event_loop_fire_due(qjsi_runtime_t *runtime);
 int64_t qjsi_monotonic_milliseconds(void);
+
+qjsi_status_t qjsi_workers_install(qjsi_runtime_t *runtime);
+void qjsi_workers_shutdown(qjsi_runtime_t *runtime);
+void qjsi_workers_report_exception(qjsi_runtime_t *runtime, const char *message);
 
 #endif

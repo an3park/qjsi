@@ -30,9 +30,8 @@ static void qjsi_timer_insert(qjsi_runtime_t *runtime, qjsi_timer_t *timer) {
     }
     timer->next = *position;
     *position = timer;
-    pthread_mutex_lock(&runtime->mutex);
-    pthread_cond_signal(&runtime->condition);
-    pthread_mutex_unlock(&runtime->mutex);
+    int64_t delay = timer->deadline - qjsi_monotonic_milliseconds();
+    qjsi_internal_notify_wake(runtime, delay > 0 ? delay : 0);
 }
 
 static JSValue qjsi_set_timer(
@@ -122,6 +121,11 @@ static JSValue qjsi_clear_timer(
             break;
         }
         position = &(*position)->next;
+    }
+    int64_t deadline = qjsi_event_loop_next_deadline(runtime);
+    if (deadline >= 0) {
+        int64_t delay = deadline - qjsi_monotonic_milliseconds();
+        qjsi_internal_notify_wake(runtime, delay > 0 ? delay : 0);
     }
     return JS_UNDEFINED;
 }

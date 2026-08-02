@@ -34,7 +34,8 @@ typedef enum qjsi_status {
     QJSI_ERROR_OUT_OF_MEMORY,
     QJSI_ERROR_JS_EXCEPTION,
     QJSI_ERROR_RUNTIME_STOPPED,
-    QJSI_ERROR_TYPE
+    QJSI_ERROR_TYPE,
+    QJSI_ERROR_WRONG_THREAD
 } qjsi_status_t;
 
 typedef enum qjsi_value_type {
@@ -52,10 +53,39 @@ typedef void (*qjsi_unhandled_exception_fn)(
     const char *message,
     void *user_data);
 
+typedef enum qjsi_threading_mode {
+    QJSI_THREADING_CURRENT = 0,
+    QJSI_THREADING_DEDICATED
+} qjsi_threading_mode_t;
+
+/*
+ * Requests that the owner thread pump the runtime. delay_ms is zero for
+ * immediately queued work and positive for the next timer deadline.
+ */
+typedef void (*qjsi_wake_fn)(
+    qjsi_runtime_t *runtime,
+    int64_t delay_ms,
+    void *user_data);
+
+/*
+ * Resolves a Worker script name. The returned source must be allocated with
+ * malloc-compatible storage; QJSI releases it with qjsi_string_free().
+ */
+typedef qjsi_status_t (*qjsi_worker_script_resolver_fn)(
+    qjsi_runtime_t *runtime,
+    const char *specifier,
+    char **out_source,
+    size_t *out_length,
+    void *user_data);
+
 typedef struct qjsi_runtime_config {
     size_t memory_limit_bytes;
     size_t max_stack_bytes;
     qjsi_unhandled_exception_fn on_unhandled_exception;
+    qjsi_threading_mode_t threading_mode;
+    qjsi_wake_fn on_wake;
+    qjsi_worker_script_resolver_fn resolve_worker_script;
+    uint32_t max_workers;
     void *user_data;
 } qjsi_runtime_config_t;
 
@@ -100,6 +130,9 @@ QJSI_API qjsi_status_t qjsi_runtime_create(
     qjsi_runtime_t **out_runtime);
 QJSI_API void qjsi_runtime_destroy(qjsi_runtime_t *runtime);
 QJSI_API bool qjsi_runtime_is_js_thread(qjsi_runtime_t *runtime);
+QJSI_API qjsi_status_t qjsi_runtime_pump(qjsi_runtime_t *runtime);
+/* Returns an absolute monotonic deadline in milliseconds, or -1. */
+QJSI_API int64_t qjsi_runtime_next_deadline(qjsi_runtime_t *runtime);
 QJSI_API qjsi_status_t qjsi_runtime_post(
     qjsi_runtime_t *runtime,
     qjsi_task_fn task,

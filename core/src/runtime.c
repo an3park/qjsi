@@ -97,79 +97,75 @@ static struct timespec qjsi_wait_deadline(int64_t monotonic_deadline) {
     return realtime;
 }
 
-static void *qjsi_runtime_thread(void *opaque) {
-    qjsi_runtime_t *runtime = opaque;
+static qjsi_status_t qjsi_runtime_initialize(qjsi_runtime_t *runtime) {
     runtime->js_runtime = JS_NewRuntime();
     if (runtime->js_runtime == NULL) {
-        runtime->startup_status = QJSI_ERROR_OUT_OF_MEMORY;
-    } else {
-        if (runtime->config.memory_limit_bytes > 0) {
-            JS_SetMemoryLimit(runtime->js_runtime, runtime->config.memory_limit_bytes);
-        }
-        if (runtime->config.max_stack_bytes > 0) {
-            JS_SetMaxStackSize(runtime->js_runtime, runtime->config.max_stack_bytes);
-        }
-        runtime->context = JS_NewContext(runtime->js_runtime);
-        if (runtime->context == NULL) {
-            runtime->startup_status = QJSI_ERROR_OUT_OF_MEMORY;
-        } else {
-            JS_SetContextOpaque(runtime->context, runtime);
-            runtime->startup_status = qjsi_register_classes(runtime);
-            if (runtime->startup_status == QJSI_OK) {
-                runtime->startup_status = qjsi_event_loop_install(runtime);
-            }
-        }
+        return QJSI_ERROR_OUT_OF_MEMORY;
     }
+    if (runtime->config.memory_limit_bytes > 0) {
+        JS_SetMemoryLimit(runtime->js_runtime, runtime->config.memory_limit_bytes);
+    }
+    if (runtime->config.max_stack_bytes > 0) {
+        JS_SetMaxStackSize(runtime->js_runtime, runtime->config.max_stack_bytes);
+    }
+    runtime->context = JS_NewContext(runtime->js_runtime);
+    if (runtime->context == NULL) {
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    JS_SetContextOpaque(runtime->context, runtime);
+    qjsi_status_t status = qjsi_register_classes(runtime);
+    if (status == QJSI_OK) {
+        status = qjsi_event_loop_install(runtime);
+    }
+    if (status == QJSI_OK) {
+        status = qjsi_workers_install(runtime);
+    }
+    return status;
+}
 
+static bool qjsi_runtime_run_one_turn(qjsi_runtime_t *runtime) {
     pthread_mutex_lock(&runtime->mutex);
-    runtime->ready = true;
-    pthread_cond_broadcast(&runtime->condition);
-
-    while (!runtime->stopping && runtime->startup_status == QJSI_OK) {
-        while (runtime->tasks_head == NULL && !runtime->stopping) {
-            int64_t deadline = qjsi_event_loop_next_deadline(runtime);
-            if (deadline < 0) {
-                pthread_cond_wait(&runtime->condition, &runtime->mutex);
-            } else {
-                struct timespec wait_until = qjsi_wait_deadline(deadline);
-                int result = pthread_cond_timedwait(
-                    &runtime->condition, &runtime->mutex, &wait_until);
-                if (result != 0) {
-                    break;
-                }
-            }
-        }
-
-        if (runtime->stopping) {
-            break;
-        }
-
-        qjsi_task_t *task = runtime->tasks_head;
-        if (task != NULL) {
-            runtime->tasks_head = task->next;
-            if (runtime->tasks_head == NULL) {
-                runtime->tasks_tail = NULL;
-            }
-        }
-        pthread_mutex_unlock(&runtime->mutex);
-
-        if (task != NULL) {
-            task->status = task->function(runtime, task->data);
-        }
-        qjsi_event_loop_fire_due(runtime);
-        qjsi_internal_drain_jobs(runtime);
-
-        pthread_mutex_lock(&runtime->mutex);
-        if (task != NULL) {
-            if (task->synchronous) {
-                task->done = true;
-                pthread_cond_broadcast(&runtime->condition);
-            } else {
-                free(task);
-            }
+    qjsi_task_t *task = runtime->tasks_head;
+    if (task != NULL) {
+        runtime->tasks_head = task->next;
+        if (runtime->tasks_head == NULL) {
+            runtime->tasks_tail = NULL;
         }
     }
+    pthread_mutex_unlock(&runtime->mutex);
 
+    int64_t deadline = qjsi_event_loop_next_deadline(runtime);
+    bool did_work = task != NULL ||
+        (deadline >= 0 && deadline <= qjsi_monotonic_milliseconds()) ||
+        JS_IsJobPending(runtime->js_runtime);
+    runtime->turn_depth++;
+    if (task != NULL) {
+        task->status = task->function(runtime, task->data);
+    }
+    qjsi_event_loop_fire_due(runtime);
+    qjsi_internal_drain_jobs(runtime);
+    runtime->turn_depth--;
+
+    if (task != NULL) {
+        pthread_mutex_lock(&runtime->mutex);
+        if (task->synchronous) {
+            task->done = true;
+            pthread_cond_broadcast(&runtime->condition);
+            pthread_mutex_unlock(&runtime->mutex);
+        } else {
+            pthread_mutex_unlock(&runtime->mutex);
+            if (task->destroy_data != NULL) {
+                task->destroy_data(task->data);
+            }
+            free(task);
+        }
+    }
+    return did_work;
+}
+
+static void qjsi_runtime_cleanup(qjsi_runtime_t *runtime) {
+    qjsi_workers_shutdown(runtime);
+    pthread_mutex_lock(&runtime->mutex);
     while (runtime->tasks_head != NULL) {
         qjsi_task_t *task = runtime->tasks_head;
         runtime->tasks_head = task->next;
@@ -177,6 +173,9 @@ static void *qjsi_runtime_thread(void *opaque) {
             task->status = QJSI_ERROR_RUNTIME_STOPPED;
             task->done = true;
         } else {
+            if (task->destroy_data != NULL) {
+                task->destroy_data(task->data);
+            }
             free(task);
         }
     }
@@ -192,6 +191,40 @@ static void *qjsi_runtime_thread(void *opaque) {
         JS_FreeRuntime(runtime->js_runtime);
         runtime->js_runtime = NULL;
     }
+}
+
+static void *qjsi_runtime_thread(void *opaque) {
+    qjsi_runtime_t *runtime = opaque;
+    runtime->thread = pthread_self();
+    runtime->startup_status = qjsi_runtime_initialize(runtime);
+
+    pthread_mutex_lock(&runtime->mutex);
+    runtime->ready = true;
+    pthread_cond_broadcast(&runtime->condition);
+    pthread_mutex_unlock(&runtime->mutex);
+
+    while (runtime->startup_status == QJSI_OK) {
+        pthread_mutex_lock(&runtime->mutex);
+        while (runtime->tasks_head == NULL && !runtime->stopping) {
+            int64_t deadline = qjsi_event_loop_next_deadline(runtime);
+            if (deadline < 0) {
+                pthread_cond_wait(&runtime->condition, &runtime->mutex);
+            } else {
+                struct timespec wait_until = qjsi_wait_deadline(deadline);
+                if (pthread_cond_timedwait(
+                        &runtime->condition, &runtime->mutex, &wait_until) != 0) {
+                    break;
+                }
+            }
+        }
+        bool stopping = runtime->stopping;
+        pthread_mutex_unlock(&runtime->mutex);
+        if (stopping) {
+            break;
+        }
+        qjsi_runtime_run_one_turn(runtime);
+    }
+    qjsi_runtime_cleanup(runtime);
     return NULL;
 }
 
@@ -203,7 +236,17 @@ qjsi_status_t qjsi_internal_dispatch(
         return QJSI_ERROR_INVALID_ARGUMENT;
     }
     if (qjsi_runtime_is_js_thread(runtime)) {
-        return function(runtime, data);
+        runtime->turn_depth++;
+        qjsi_status_t status = function(runtime, data);
+        runtime->turn_depth--;
+        if (runtime->turn_depth == 0) {
+            qjsi_event_loop_fire_due(runtime);
+            qjsi_internal_drain_jobs(runtime);
+        }
+        return status;
+    }
+    if (runtime->config.threading_mode == QJSI_THREADING_CURRENT) {
+        return QJSI_ERROR_WRONG_THREAD;
     }
 
     qjsi_task_t task = {
@@ -268,6 +311,7 @@ void qjsi_internal_capture_exception(qjsi_runtime_t *runtime) {
 
 void qjsi_internal_report_exception(qjsi_runtime_t *runtime) {
     qjsi_internal_capture_exception(runtime);
+    qjsi_workers_report_exception(runtime, qjsi_last_exception(runtime));
     if (runtime->config.on_unhandled_exception != NULL) {
         runtime->config.on_unhandled_exception(
             runtime, qjsi_last_exception(runtime), runtime->config.user_data);
@@ -296,6 +340,7 @@ const char *qjsi_status_string(qjsi_status_t status) {
         case QJSI_ERROR_JS_EXCEPTION: return "JavaScript exception";
         case QJSI_ERROR_RUNTIME_STOPPED: return "runtime stopped";
         case QJSI_ERROR_TYPE: return "type error";
+        case QJSI_ERROR_WRONG_THREAD: return "operation must run on the owner thread";
     }
     return "unknown status";
 }
@@ -312,14 +357,38 @@ qjsi_status_t qjsi_runtime_create(
         return QJSI_ERROR_OUT_OF_MEMORY;
     }
     runtime->next_timer_id = 1;
+    runtime->next_worker_id = 1;
     runtime->startup_status = QJSI_OK;
     if (config != NULL) {
         runtime->config = *config;
     }
-    if (pthread_mutex_init(&runtime->mutex, NULL) != 0 ||
-        pthread_cond_init(&runtime->condition, NULL) != 0) {
+    if (runtime->config.max_workers == 0) {
+        runtime->config.max_workers = 16;
+    }
+    if (pthread_mutex_init(&runtime->mutex, NULL) != 0) {
         free(runtime);
         return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    if (pthread_cond_init(&runtime->condition, NULL) != 0) {
+        pthread_mutex_destroy(&runtime->mutex);
+        free(runtime);
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    if (runtime->config.threading_mode == QJSI_THREADING_CURRENT) {
+        runtime->thread = pthread_self();
+        runtime->startup_status = qjsi_runtime_initialize(runtime);
+        runtime->ready = true;
+        if (runtime->startup_status != QJSI_OK) {
+            qjsi_status_t status = runtime->startup_status;
+            qjsi_runtime_cleanup(runtime);
+            pthread_cond_destroy(&runtime->condition);
+            pthread_mutex_destroy(&runtime->mutex);
+            free(runtime->last_exception);
+            free(runtime);
+            return status;
+        }
+        *out_runtime = runtime;
+        return QJSI_OK;
     }
     if (pthread_create(&runtime->thread, NULL, qjsi_runtime_thread, runtime) != 0) {
         pthread_cond_destroy(&runtime->condition);
@@ -327,6 +396,7 @@ qjsi_status_t qjsi_runtime_create(
         free(runtime);
         return QJSI_ERROR_OUT_OF_MEMORY;
     }
+    runtime->thread_started = true;
 
     pthread_mutex_lock(&runtime->mutex);
     while (!runtime->ready) {
@@ -346,23 +416,84 @@ void qjsi_runtime_destroy(qjsi_runtime_t *runtime) {
     if (runtime == NULL) {
         return;
     }
-    if (qjsi_runtime_is_js_thread(runtime)) {
+    if (runtime->config.threading_mode == QJSI_THREADING_CURRENT &&
+        !qjsi_runtime_is_js_thread(runtime)) {
         return;
     }
-    pthread_mutex_lock(&runtime->mutex);
-    runtime->stopping = true;
-    pthread_cond_broadcast(&runtime->condition);
-    pthread_mutex_unlock(&runtime->mutex);
-    pthread_join(runtime->thread, NULL);
+    if (runtime->config.threading_mode == QJSI_THREADING_DEDICATED &&
+        qjsi_runtime_is_js_thread(runtime)) {
+        qjsi_internal_request_stop(runtime);
+        return;
+    }
+    qjsi_internal_request_stop(runtime);
+    if (runtime->thread_started) {
+        pthread_join(runtime->thread, NULL);
+    } else {
+        qjsi_runtime_cleanup(runtime);
+    }
     pthread_cond_destroy(&runtime->condition);
     pthread_mutex_destroy(&runtime->mutex);
     free(runtime->last_exception);
     free(runtime);
 }
 
+void qjsi_internal_request_stop(qjsi_runtime_t *runtime) {
+    if (runtime == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&runtime->mutex);
+    runtime->stopping = true;
+    pthread_cond_broadcast(&runtime->condition);
+    pthread_mutex_unlock(&runtime->mutex);
+}
+
 bool qjsi_runtime_is_js_thread(qjsi_runtime_t *runtime) {
     return runtime != NULL && runtime->ready &&
         pthread_equal(pthread_self(), runtime->thread) != 0;
+}
+
+void qjsi_internal_notify_wake(qjsi_runtime_t *runtime, int64_t delay_ms) {
+    if (runtime == NULL) {
+        return;
+    }
+    if (runtime->config.threading_mode == QJSI_THREADING_DEDICATED) {
+        pthread_mutex_lock(&runtime->mutex);
+        pthread_cond_signal(&runtime->condition);
+        pthread_mutex_unlock(&runtime->mutex);
+    } else if (runtime->config.on_wake != NULL && !runtime->stopping) {
+        runtime->config.on_wake(runtime, delay_ms, runtime->config.user_data);
+    }
+}
+
+qjsi_status_t qjsi_runtime_pump(qjsi_runtime_t *runtime) {
+    if (runtime == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    if (!qjsi_runtime_is_js_thread(runtime)) {
+        return QJSI_ERROR_WRONG_THREAD;
+    }
+    if (runtime->stopping) {
+        return QJSI_ERROR_RUNTIME_STOPPED;
+    }
+    qjsi_runtime_run_one_turn(runtime);
+    pthread_mutex_lock(&runtime->mutex);
+    bool has_tasks = runtime->tasks_head != NULL;
+    pthread_mutex_unlock(&runtime->mutex);
+    int64_t deadline = qjsi_event_loop_next_deadline(runtime);
+    if (has_tasks) {
+        qjsi_internal_notify_wake(runtime, 0);
+    } else if (deadline >= 0) {
+        int64_t delay = deadline - qjsi_monotonic_milliseconds();
+        qjsi_internal_notify_wake(runtime, delay > 0 ? delay : 0);
+    }
+    return QJSI_OK;
+}
+
+int64_t qjsi_runtime_next_deadline(qjsi_runtime_t *runtime) {
+    if (runtime == NULL || !qjsi_runtime_is_js_thread(runtime)) {
+        return -1;
+    }
+    return qjsi_event_loop_next_deadline(runtime);
 }
 
 typedef struct qjsi_public_task {
@@ -373,7 +504,6 @@ typedef struct qjsi_public_task {
 static qjsi_status_t qjsi_run_public_task(qjsi_runtime_t *runtime, void *data) {
     qjsi_public_task_t *task = data;
     task->function(runtime, task->user_data);
-    free(task);
     return QJSI_OK;
 }
 
@@ -385,21 +515,38 @@ qjsi_status_t qjsi_runtime_post(
         return QJSI_ERROR_INVALID_ARGUMENT;
     }
     qjsi_public_task_t *public_task = malloc(sizeof(*public_task));
-    qjsi_task_t *task = calloc(1, sizeof(*task));
-    if (public_task == NULL || task == NULL) {
-        free(public_task);
-        free(task);
+    if (public_task == NULL) {
         return QJSI_ERROR_OUT_OF_MEMORY;
     }
     public_task->function = function;
     public_task->user_data = user_data;
-    task->function = qjsi_run_public_task;
-    task->data = public_task;
+    qjsi_status_t status = qjsi_internal_post(
+        runtime, qjsi_run_public_task, public_task, free);
+    if (status != QJSI_OK) {
+        free(public_task);
+    }
+    return status;
+}
+
+qjsi_status_t qjsi_internal_post(
+    qjsi_runtime_t *runtime,
+    qjsi_internal_task_fn function,
+    void *data,
+    void (*destroy_data)(void *data)) {
+    if (runtime == NULL || function == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    qjsi_task_t *task = calloc(1, sizeof(*task));
+    if (task == NULL) {
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    task->function = function;
+    task->data = data;
+    task->destroy_data = destroy_data;
 
     pthread_mutex_lock(&runtime->mutex);
     if (runtime->stopping) {
         pthread_mutex_unlock(&runtime->mutex);
-        free(public_task);
         free(task);
         return QJSI_ERROR_RUNTIME_STOPPED;
     }
@@ -409,8 +556,8 @@ qjsi_status_t qjsi_runtime_post(
         runtime->tasks_tail->next = task;
     }
     runtime->tasks_tail = task;
-    pthread_cond_signal(&runtime->condition);
     pthread_mutex_unlock(&runtime->mutex);
+    qjsi_internal_notify_wake(runtime, 0);
     return QJSI_OK;
 }
 
@@ -469,7 +616,6 @@ qjsi_value_t *qjsi_value_retain(qjsi_value_t *value) {
 static qjsi_status_t qjsi_release_value_task(qjsi_runtime_t *runtime, void *data) {
     qjsi_value_t *value = data;
     JS_FreeValue(runtime->context, value->value);
-    free(value);
     return QJSI_OK;
 }
 
@@ -483,7 +629,8 @@ void qjsi_value_release(qjsi_value_t *value) {
         free(value);
         return;
     }
-    if (qjsi_internal_dispatch(value->runtime, qjsi_release_value_task, value) != QJSI_OK) {
+    if (qjsi_internal_post(
+            value->runtime, qjsi_release_value_task, value, free) != QJSI_OK) {
         free(value);
     }
 }
