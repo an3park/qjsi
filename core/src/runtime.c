@@ -1,5 +1,6 @@
 #include "internal.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -812,7 +813,7 @@ static qjsi_status_t qjsi_call_task(qjsi_runtime_t *runtime, void *opaque) {
         runtime->context,
         data->function->value,
         this_value,
-        data->argc,
+        (int)data->argc,
         (JSValueConst *)arguments);
     free(arguments);
     if (JS_IsException(result)) {
@@ -833,7 +834,7 @@ qjsi_status_t qjsi_call(
     size_t argc,
     qjsi_value_t *const *argv,
     qjsi_value_t **out_value) {
-    if (function == NULL || (argc > 0 && argv == NULL) ||
+    if (function == NULL || argc > INT_MAX || (argc > 0 && argv == NULL) ||
         (this_value != NULL && this_value->runtime != function->runtime)) {
         return QJSI_ERROR_INVALID_ARGUMENT;
     }
