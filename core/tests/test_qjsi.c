@@ -409,7 +409,6 @@ int main(void) {
     test_event_loop(runtime, true);
     test_post(runtime, true);
     test_wrong_thread(runtime);
-    test_workers(runtime);
     qjsi_runtime_destroy(runtime);
 
     config.threading_mode = QJSI_THREADING_DEDICATED;
@@ -419,6 +418,12 @@ int main(void) {
     test_eval_and_values(runtime);
     test_event_loop(runtime, false);
     test_post(runtime, false);
+    qjsi_runtime_destroy(runtime);
+
+    config.threading_mode = QJSI_THREADING_CURRENT;
+    config.resolve_worker_script = worker_script_resolver;
+    CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    test_workers(runtime);
     qjsi_runtime_destroy(runtime);
 
     for (int index = 0; index < 10; index++) {
