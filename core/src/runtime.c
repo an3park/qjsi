@@ -75,6 +75,12 @@ static qjsi_status_t qjsi_register_classes(qjsi_runtime_t *runtime) {
     return QJSI_OK;
 }
 
+static int qjsi_interrupt_handler(JSRuntime *js_runtime, void *opaque) {
+    (void)js_runtime;
+    qjsi_runtime_t *runtime = opaque;
+    return atomic_load_explicit(&runtime->stopping, memory_order_acquire) ? 1 : 0;
+}
+
 int64_t qjsi_monotonic_milliseconds(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -108,6 +114,8 @@ static qjsi_status_t qjsi_runtime_initialize(qjsi_runtime_t *runtime) {
     if (runtime->config.max_stack_bytes > 0) {
         JS_SetMaxStackSize(runtime->js_runtime, runtime->config.max_stack_bytes);
     }
+    JS_SetInterruptHandler(
+        runtime->js_runtime, qjsi_interrupt_handler, runtime);
     runtime->context = JS_NewContext(runtime->js_runtime);
     if (runtime->context == NULL) {
         return QJSI_ERROR_OUT_OF_MEMORY;
@@ -154,7 +162,9 @@ static bool qjsi_runtime_run_one_turn(qjsi_runtime_t *runtime) {
             pthread_mutex_unlock(&runtime->mutex);
         } else {
             pthread_mutex_unlock(&runtime->mutex);
-            if (task->destroy_data != NULL) {
+            if (task->cancel_data != NULL) {
+                task->cancel_data(task->data);
+            } else if (task->destroy_data != NULL) {
                 task->destroy_data(task->data);
             }
             free(task);
@@ -205,7 +215,8 @@ static void *qjsi_runtime_thread(void *opaque) {
 
     while (runtime->startup_status == QJSI_OK) {
         pthread_mutex_lock(&runtime->mutex);
-        while (runtime->tasks_head == NULL && !runtime->stopping) {
+        while (runtime->tasks_head == NULL &&
+               !atomic_load_explicit(&runtime->stopping, memory_order_acquire)) {
             int64_t deadline = qjsi_event_loop_next_deadline(runtime);
             if (deadline < 0) {
                 pthread_cond_wait(&runtime->condition, &runtime->mutex);
@@ -217,7 +228,8 @@ static void *qjsi_runtime_thread(void *opaque) {
                 }
             }
         }
-        bool stopping = runtime->stopping;
+        bool stopping = atomic_load_explicit(
+            &runtime->stopping, memory_order_acquire);
         pthread_mutex_unlock(&runtime->mutex);
         if (stopping) {
             break;
@@ -256,7 +268,8 @@ qjsi_status_t qjsi_internal_dispatch(
         .status = QJSI_ERROR_RUNTIME_STOPPED,
     };
     pthread_mutex_lock(&runtime->mutex);
-    if (runtime->stopping || runtime->startup_status != QJSI_OK) {
+    if (atomic_load_explicit(&runtime->stopping, memory_order_acquire) ||
+        runtime->startup_status != QJSI_OK) {
         pthread_mutex_unlock(&runtime->mutex);
         return QJSI_ERROR_RUNTIME_STOPPED;
     }
@@ -267,7 +280,8 @@ qjsi_status_t qjsi_internal_dispatch(
     }
     runtime->tasks_tail = &task;
     pthread_cond_signal(&runtime->condition);
-    while (!task.done && !runtime->stopping) {
+    while (!task.done &&
+           !atomic_load_explicit(&runtime->stopping, memory_order_acquire)) {
         pthread_cond_wait(&runtime->condition, &runtime->mutex);
     }
     qjsi_status_t status = task.done ? task.status : QJSI_ERROR_RUNTIME_STOPPED;
@@ -359,6 +373,7 @@ qjsi_status_t qjsi_runtime_create(
     runtime->next_timer_id = 1;
     runtime->next_worker_id = 1;
     runtime->startup_status = QJSI_OK;
+    atomic_init(&runtime->stopping, false);
     if (config != NULL) {
         runtime->config = *config;
     }
@@ -442,7 +457,7 @@ void qjsi_internal_request_stop(qjsi_runtime_t *runtime) {
         return;
     }
     pthread_mutex_lock(&runtime->mutex);
-    runtime->stopping = true;
+    atomic_store_explicit(&runtime->stopping, true, memory_order_release);
     pthread_cond_broadcast(&runtime->condition);
     pthread_mutex_unlock(&runtime->mutex);
 }
@@ -460,7 +475,8 @@ void qjsi_internal_notify_wake(qjsi_runtime_t *runtime, int64_t delay_ms) {
         pthread_mutex_lock(&runtime->mutex);
         pthread_cond_signal(&runtime->condition);
         pthread_mutex_unlock(&runtime->mutex);
-    } else if (runtime->config.on_wake != NULL && !runtime->stopping) {
+    } else if (runtime->config.on_wake != NULL &&
+               !atomic_load_explicit(&runtime->stopping, memory_order_acquire)) {
         runtime->config.on_wake(runtime, delay_ms, runtime->config.user_data);
     }
 }
@@ -472,7 +488,7 @@ qjsi_status_t qjsi_runtime_pump(qjsi_runtime_t *runtime) {
     if (!qjsi_runtime_is_js_thread(runtime)) {
         return QJSI_ERROR_WRONG_THREAD;
     }
-    if (runtime->stopping) {
+    if (atomic_load_explicit(&runtime->stopping, memory_order_acquire)) {
         return QJSI_ERROR_RUNTIME_STOPPED;
     }
     qjsi_runtime_run_one_turn(runtime);
@@ -521,7 +537,7 @@ qjsi_status_t qjsi_runtime_post(
     public_task->function = function;
     public_task->user_data = user_data;
     qjsi_status_t status = qjsi_internal_post(
-        runtime, qjsi_run_public_task, public_task, free);
+        runtime, qjsi_run_public_task, public_task, free, NULL);
     if (status != QJSI_OK) {
         free(public_task);
     }
@@ -532,7 +548,8 @@ qjsi_status_t qjsi_internal_post(
     qjsi_runtime_t *runtime,
     qjsi_internal_task_fn function,
     void *data,
-    void (*destroy_data)(void *data)) {
+    void (*destroy_data)(void *data),
+    void (*cancel_data)(void *data)) {
     if (runtime == NULL || function == NULL) {
         return QJSI_ERROR_INVALID_ARGUMENT;
     }
@@ -543,9 +560,10 @@ qjsi_status_t qjsi_internal_post(
     task->function = function;
     task->data = data;
     task->destroy_data = destroy_data;
+    task->cancel_data = cancel_data;
 
     pthread_mutex_lock(&runtime->mutex);
-    if (runtime->stopping) {
+    if (atomic_load_explicit(&runtime->stopping, memory_order_acquire)) {
         pthread_mutex_unlock(&runtime->mutex);
         free(task);
         return QJSI_ERROR_RUNTIME_STOPPED;
@@ -619,6 +637,14 @@ static qjsi_status_t qjsi_release_value_task(qjsi_runtime_t *runtime, void *data
     return QJSI_OK;
 }
 
+static void qjsi_release_value_cancel(void *data) {
+    qjsi_value_t *value = data;
+    if (value->runtime->context != NULL) {
+        JS_FreeValue(value->runtime->context, value->value);
+    }
+    free(value);
+}
+
 void qjsi_value_release(qjsi_value_t *value) {
     if (value == NULL ||
         atomic_fetch_sub_explicit(&value->references, 1, memory_order_acq_rel) != 1) {
@@ -630,7 +656,11 @@ void qjsi_value_release(qjsi_value_t *value) {
         return;
     }
     if (qjsi_internal_post(
-            value->runtime, qjsi_release_value_task, value, free) != QJSI_OK) {
+            value->runtime,
+            qjsi_release_value_task,
+            value,
+            free,
+            qjsi_release_value_cancel) != QJSI_OK) {
         free(value);
     }
 }

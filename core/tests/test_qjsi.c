@@ -292,6 +292,8 @@ static qjsi_status_t worker_script_resolver(
             "child.postMessage({ value: 5 });";
     } else if (strcmp(specifier, "broken.js") == 0) {
         source = "function {";
+    } else if (strcmp(specifier, "loop.js") == 0) {
+        source = "for (;;) {}";
     }
     if (source == NULL) {
         return QJSI_ERROR_INVALID_ARGUMENT;
@@ -356,6 +358,16 @@ static void test_workers(qjsi_runtime_t *runtime) {
         "stoppedWorker.terminate();",
         "worker-terminate.js",
         NULL));
+
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const loopWorker = new Worker('loop.js');",
+        "worker-loop.js",
+        NULL));
+    struct timespec pause = {.tv_nsec = 10 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+    CHECK_OK(qjsi_eval(
+        runtime, "loopWorker.terminate()", "worker-interrupt.js", NULL));
 }
 
 typedef struct wrong_thread_state {

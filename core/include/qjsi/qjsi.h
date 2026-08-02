@@ -60,7 +60,9 @@ typedef enum qjsi_threading_mode {
 
 /*
  * Requests that the owner thread pump the runtime. delay_ms is zero for
- * immediately queued work and positive for the next timer deadline.
+ * immediately queued work and positive for the next timer deadline. The
+ * callback may run on any posting thread, must be thread-safe, and must
+ * schedule rather than re-enter or destroy the runtime.
  */
 typedef void (*qjsi_wake_fn)(
     qjsi_runtime_t *runtime,
