@@ -3,36 +3,66 @@ name: Core
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - ".agents/**"
+      - ".github/**"
+      - "**/*.md"
   pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: core-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   test:
+    # Draft PRs still match `opened`; skip the job so no deploy/notify.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         compiler: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
+          persist-credentials: false
+      - uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: core-${{ matrix.compiler }}
       - name: Configure
         env:
           CC: ${{ matrix.compiler }}
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DQJSI_BUILD_TESTS=ON
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DQJSI_BUILD_TESTS=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
   sanitizers:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
+          persist-credentials: false
+      - uses: hendrikmuhs/ccache-action@v1
+        with:
+          key: core-asan
       - name: Configure
         env:
           CC: gcc
@@ -42,6 +72,8 @@ jobs:
           -DQJSI_BUILD_TESTS=ON
           -DQJSI_ENABLE_ASAN=ON
           -DQJSI_ENABLE_UBSAN=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel
       - name: Test
