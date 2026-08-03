@@ -5,8 +5,9 @@
 QJSI has four layers:
 
 1. `core` owns QuickJS-NG and exposes only `qjsi_*` C symbols.
-2. The Linux/macOS CLI (`cli/`) links the core, reads modules from disk, and
-   pumps the current-thread event loop.
+2. The Linux/macOS CLI (`cli/`) links the core, reads modules from disk,
+   installs a host `console` / `print` surface, and pumps the current-thread
+   event loop.
 3. The iOS distribution combines the QJSI and QuickJS static archives into an
    XCFramework. `CQJSI` exposes the C module and `QJSI` is its Swift wrapper.
 4. The Android distribution links the core into `libqjsi_jni.so` and packages

@@ -173,7 +173,7 @@ static void cli_drain_wake(cli_state_t *state) {
     }
 }
 
-static qjsi_value_t *cli_print(
+static qjsi_value_t *cli_console_write(
     qjsi_runtime_t *runtime,
     qjsi_value_t *this_value,
     size_t argc,
@@ -181,21 +181,21 @@ static qjsi_value_t *cli_print(
     void *user_data) {
     (void)runtime;
     (void)this_value;
-    (void)user_data;
+    FILE *stream = user_data != NULL ? (FILE *)user_data : stdout;
     for (size_t index = 0; index < argc; index++) {
         if (index > 0) {
-            fputc(' ', stdout);
+            fputc(' ', stream);
         }
         char *text = NULL;
         if (qjsi_to_string(argv[index], &text, NULL) != QJSI_OK || text == NULL) {
-            fputs("[unprintable]", stdout);
+            fputs("[unprintable]", stream);
             continue;
         }
-        fputs(text, stdout);
+        fputs(text, stream);
         qjsi_string_free(text);
     }
-    fputc('\n', stdout);
-    fflush(stdout);
+    fputc('\n', stream);
+    fflush(stream);
     return NULL;
 }
 
@@ -209,10 +209,48 @@ static void cli_on_exception(
         message != NULL ? message : "(unknown)");
 }
 
-static int cli_install_print(qjsi_runtime_t *runtime) {
-    qjsi_value_t *print_fn = NULL;
+static int cli_install_console_method(
+    qjsi_runtime_t *runtime,
+    qjsi_value_t *console,
+    const char *name,
+    FILE *stream) {
+    qjsi_value_t *fn = NULL;
     qjsi_status_t status = qjsi_new_host_function(
-        runtime, "print", 1, cli_print, NULL, NULL, &print_fn);
+        runtime, name, 1, cli_console_write, stream, NULL, &fn);
+    if (status != QJSI_OK) {
+        return 1;
+    }
+    status = qjsi_set_property(console, name, fn);
+    qjsi_value_release(fn);
+    return status == QJSI_OK ? 0 : 1;
+}
+
+static int cli_install_console(qjsi_runtime_t *runtime) {
+    qjsi_value_t *console = NULL;
+    qjsi_status_t status = qjsi_new_object(runtime, &console);
+    if (status != QJSI_OK) {
+        return 1;
+    }
+
+    if (cli_install_console_method(runtime, console, "log", stdout) != 0 ||
+        cli_install_console_method(runtime, console, "info", stdout) != 0 ||
+        cli_install_console_method(runtime, console, "debug", stdout) != 0 ||
+        cli_install_console_method(runtime, console, "warn", stderr) != 0 ||
+        cli_install_console_method(runtime, console, "error", stderr) != 0) {
+        qjsi_value_release(console);
+        return 1;
+    }
+
+    status = qjsi_set_global(runtime, "console", console);
+    qjsi_value_release(console);
+    if (status != QJSI_OK) {
+        return 1;
+    }
+
+    /* Keep print as a stdout alias for short scripts and samples. */
+    qjsi_value_t *print_fn = NULL;
+    status = qjsi_new_host_function(
+        runtime, "print", 1, cli_console_write, stdout, NULL, &print_fn);
     if (status != QJSI_OK) {
         return 1;
     }
@@ -384,8 +422,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (cli_install_print(state.runtime) != 0) {
-        fprintf(stderr, "failed to install print\n");
+    if (cli_install_console(state.runtime) != 0) {
+        fprintf(stderr, "failed to install console\n");
         qjsi_runtime_destroy(state.runtime);
         free(owned_source);
         free(state.base_dir);
