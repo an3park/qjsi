@@ -11,7 +11,7 @@ struct QJSISampleApp: App {
 }
 
 struct ContentView: View {
-    @State private var output = "Starting QJSI…"
+    @State private var output = "Starting QJSI...\n"
     private let runtime: QJSIRuntime?
 
     init() {
@@ -22,19 +22,23 @@ struct ContentView: View {
         }
     }
 
+    private func addLine(message: String) {
+        output += "\(message)\n"
+    }
+
     var body: some View {
         Text(output)
             .padding()
             .task {
                 guard let runtime else {
-                    output = "Could not start QJSI"
+                    addLine(message: "Could not start QJSI")
                     return
                 }
                 do {
                     try runtime.installFunction("nativeLog", argumentCount: 1) {
                         values in
                         let message = try values.first?.string() ?? "undefined"
-                        output = message
+                        addLine(message: message)
                         return nil
                     }
                     let result = try runtime.evaluate("""
@@ -45,9 +49,9 @@ struct ContentView: View {
                         worker.postMessage(21);
                         6 * 7
                         """)
-                    output = "Synchronous result: \(try result.number())"
+                    addLine(message: "Synchronous result: \(try result.number())")
                 } catch {
-                    output = String(describing: error)
+                    addLine(message: String(describing: error))
                 }
             }
     }
