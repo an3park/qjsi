@@ -14,13 +14,15 @@ class MainActivity : Activity() {
         output = TextView(this).apply { text = "Starting QJSI…" }
         setContentView(output)
 
-        runtime = QJSIRuntime { specifier ->
-            if (specifier == "worker.js") {
-                "onmessage = event => postMessage(event.data * 2);"
-            } else {
-                null
-            }
-        }
+        runtime = QJSIRuntime(
+            workerScriptResolver = { specifier, resolve, reject ->
+                if (specifier == "worker.js") {
+                    resolve("onmessage = event => postMessage(event.data * 2);")
+                } else {
+                    reject("unknown worker")
+                }
+            },
+        )
         runtime.installFunction("nativeLog") { message ->
             output.text = message ?: "undefined"
             null

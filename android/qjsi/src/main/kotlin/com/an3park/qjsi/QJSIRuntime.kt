@@ -16,10 +16,18 @@ public fun interface QJSIHostFunction {
 
 public fun interface QJSIWorkerScriptResolver {
     /**
-     * Returns the classic JavaScript source associated with [specifier].
-     * This callback may run on a dedicated worker thread for nested workers.
+     * Starts resolving [specifier] to classic JavaScript source.
+     *
+     * Call [resolve] or [reject] exactly once. You may call either
+     * synchronously or later from any thread. `new Worker(...)` returns
+     * immediately; failures are delivered to `Worker.onerror`. This callback
+     * may run on a dedicated worker thread for nested workers.
      */
-    public fun resolve(specifier: String): String?
+    public fun resolve(
+        specifier: String,
+        resolve: (String) -> Unit,
+        reject: (String) -> Unit,
+    )
 }
 
 public class QJSIException(message: String) : RuntimeException(message)
@@ -97,8 +105,22 @@ public class QJSIRuntime(
     }
 
     @Suppress("unused")
-    private fun resolveWorkerScript(specifier: String): String? =
-        workerScriptResolver?.resolve(specifier)
+    private fun resolveWorkerScript(specifier: String, requestHandle: Long) {
+        val resolver = workerScriptResolver
+        if (resolver == null) {
+            nativeCompleteWorkerScript(requestHandle, null, "no Worker script resolver is configured")
+            return
+        }
+        resolver.resolve(
+            specifier,
+            { source ->
+                nativeCompleteWorkerScript(requestHandle, source, null)
+            },
+            { message ->
+                nativeCompleteWorkerScript(requestHandle, null, message)
+            },
+        )
+    }
 
     private external fun nativeCreate(): Long
     private external fun nativeDestroy(handle: Long)
@@ -112,6 +134,11 @@ public class QJSIRuntime(
         handle: Long,
         name: String,
         callback: QJSIHostFunction,
+    )
+    private external fun nativeCompleteWorkerScript(
+        requestHandle: Long,
+        source: String?,
+        errorMessage: String?,
     )
 
     private companion object {

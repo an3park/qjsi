@@ -70,53 +70,44 @@ static void qjsi_java_wake(
     }
 }
 
-static qjsi_status_t qjsi_java_resolve_worker(
+static void qjsi_java_resolve_worker(
     qjsi_runtime_t *runtime,
     const char *specifier,
-    char **out_source,
-    size_t *out_length,
+    qjsi_worker_script_request_t *request,
     void *user_data) {
     (void)runtime;
     qjsi_java_runtime_t *wrapper = user_data;
-    *out_source = NULL;
-    *out_length = 0;
+    if (request == NULL) {
+        return;
+    }
     bool attached = false;
     JNIEnv *env = qjsi_get_env(wrapper->vm, &attached);
     if (env == NULL) {
-        return QJSI_ERROR_RUNTIME_STOPPED;
+        qjsi_worker_script_request_reject(request, "JNI environment unavailable");
+        return;
     }
-    jstring name = (*env)->NewStringUTF(env, specifier);
-    jstring source = name == NULL ? NULL : (jstring)(*env)->CallObjectMethod(
-        env, wrapper->instance, wrapper->resolve_worker_script, name);
-    if (name != NULL) {
-        (*env)->DeleteLocalRef(env, name);
-    }
-    qjsi_status_t status = QJSI_ERROR_INVALID_ARGUMENT;
-    if (!(*env)->ExceptionCheck(env) && source != NULL) {
-        const char *characters = (*env)->GetStringUTFChars(env, source, NULL);
-        if (characters != NULL) {
-            size_t length = strlen(characters);
-            char *copy = malloc(length + 1);
-            if (copy != NULL) {
-                memcpy(copy, characters, length + 1);
-                *out_source = copy;
-                *out_length = length;
-                status = QJSI_OK;
-            } else {
-                status = QJSI_ERROR_OUT_OF_MEMORY;
-            }
-            (*env)->ReleaseStringUTFChars(env, source, characters);
+    jstring name = (*env)->NewStringUTF(env, specifier == NULL ? "" : specifier);
+    if (name == NULL) {
+        qjsi_worker_script_request_reject(request, "out of memory");
+        if (attached) {
+            (*wrapper->vm)->DetachCurrentThread(wrapper->vm);
         }
-    } else if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
+        return;
     }
-    if (source != NULL) {
-        (*env)->DeleteLocalRef(env, source);
+    (*env)->CallVoidMethod(
+        env,
+        wrapper->instance,
+        wrapper->resolve_worker_script,
+        name,
+        (jlong)(uintptr_t)request);
+    (*env)->DeleteLocalRef(env, name);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        qjsi_worker_script_request_reject(request, "Worker script resolver failed");
     }
     if (attached) {
         (*wrapper->vm)->DetachCurrentThread(wrapper->vm);
     }
-    return status;
 }
 
 static qjsi_value_t *qjsi_java_host_callback(
@@ -196,7 +187,7 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeCreate(JNIEnv *env, jobject instance) {
         env,
         runtime_class,
         "resolveWorkerScript",
-        "(Ljava/lang/String;)Ljava/lang/String;");
+        "(Ljava/lang/String;J)V");
     (*env)->DeleteLocalRef(env, runtime_class);
     if (wrapper->instance == NULL || wrapper->schedule_pump == NULL ||
         wrapper->resolve_worker_script == NULL) {
@@ -353,5 +344,42 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeInstallFunction(
             qjsi_java_host_finalize(host);
         }
         qjsi_throw(env, runtime, status);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_an3park_qjsi_QJSIRuntime_nativeCompleteWorkerScript(
+    JNIEnv *env,
+    jobject instance,
+    jlong request_handle,
+    jstring source,
+    jstring error_message) {
+    (void)instance;
+    qjsi_worker_script_request_t *request =
+        (qjsi_worker_script_request_t *)(uintptr_t)request_handle;
+    if (request == NULL) {
+        return;
+    }
+    if (source != NULL) {
+        const char *characters = (*env)->GetStringUTFChars(env, source, NULL);
+        if (characters == NULL) {
+            qjsi_worker_script_request_reject(request, "out of memory");
+            return;
+        }
+        qjsi_worker_script_request_resolve(request, characters, 0);
+        (*env)->ReleaseStringUTFChars(env, source, characters);
+        return;
+    }
+    const char *message = "Worker script could not be resolved";
+    const char *owned = NULL;
+    if (error_message != NULL) {
+        owned = (*env)->GetStringUTFChars(env, error_message, NULL);
+        if (owned != NULL) {
+            message = owned;
+        }
+    }
+    qjsi_worker_script_request_reject(request, message);
+    if (owned != NULL) {
+        (*env)->ReleaseStringUTFChars(env, error_message, owned);
     }
 }

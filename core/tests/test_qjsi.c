@@ -284,11 +284,10 @@ static void test_post(qjsi_runtime_t *runtime, bool pump) {
     signal_state_destroy(&state);
 }
 
-static qjsi_status_t worker_script_resolver(
+static void worker_script_resolver(
     qjsi_runtime_t *runtime,
     const char *specifier,
-    char **out_source,
-    size_t *out_length,
+    qjsi_worker_script_request_t *request,
     void *user_data) {
     (void)runtime;
     (void)user_data;
@@ -304,16 +303,52 @@ static qjsi_status_t worker_script_resolver(
         source = "function {";
     } else if (strcmp(specifier, "loop.js") == 0) {
         source = "for (;;) {}";
+    } else if (strcmp(specifier, "missing.js") == 0) {
+        qjsi_worker_script_request_reject(request, "missing worker script");
+        return;
     }
     if (source == NULL) {
-        return QJSI_ERROR_INVALID_ARGUMENT;
+        qjsi_worker_script_request_reject(request, "unknown worker script");
+        return;
     }
-    *out_source = strdup(source);
-    if (*out_source == NULL) {
-        return QJSI_ERROR_OUT_OF_MEMORY;
+    qjsi_worker_script_request_resolve(request, source, 0);
+}
+
+typedef struct async_resolve_state {
+    qjsi_worker_script_request_t *request;
+    char *source;
+} async_resolve_state_t;
+
+static void *async_resolve_thread(void *opaque) {
+    async_resolve_state_t *state = opaque;
+    struct timespec pause = {.tv_nsec = 5 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+    qjsi_worker_script_request_resolve(state->request, state->source, 0);
+    free(state->source);
+    free(state);
+    return NULL;
+}
+
+static void async_worker_script_resolver(
+    qjsi_runtime_t *runtime,
+    const char *specifier,
+    qjsi_worker_script_request_t *request,
+    void *user_data) {
+    (void)runtime;
+    (void)user_data;
+    if (strcmp(specifier, "async-echo.js") != 0) {
+        qjsi_worker_script_request_reject(request, "unknown worker script");
+        return;
     }
-    *out_length = strlen(source);
-    return QJSI_OK;
+    async_resolve_state_t *state = calloc(1, sizeof(*state));
+    CHECK(state != NULL);
+    state->request = request;
+    state->source = strdup(
+        "onmessage = e => postMessage({ answer: e.data.value * 2 });");
+    CHECK(state->source != NULL);
+    pthread_t thread;
+    CHECK(pthread_create(&thread, NULL, async_resolve_thread, state) == 0);
+    CHECK(pthread_detach(thread) == 0);
 }
 
 static void test_workers(qjsi_runtime_t *runtime) {
@@ -378,6 +413,35 @@ static void test_workers(qjsi_runtime_t *runtime) {
     nanosleep(&pause, NULL);
     CHECK_OK(qjsi_eval(
         runtime, "loopWorker.terminate()", "worker-interrupt.js", NULL));
+
+    signal_state_t missing;
+    signal_state_init(&missing);
+    install_signal(runtime, &missing);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const missingWorker = new Worker('missing.js');"
+        "missingWorker.onerror = e => nativeSignal(e.message);",
+        "worker-missing.js",
+        NULL));
+    signal_state_pump(runtime, &missing);
+    CHECK(missing.string != NULL);
+    signal_state_destroy(&missing);
+}
+
+static void test_async_workers(qjsi_runtime_t *runtime) {
+    signal_state_t echo;
+    signal_state_init(&echo);
+    install_signal(runtime, &echo);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const asyncWorker = new Worker('async-echo.js');"
+        "asyncWorker.onmessage = e => nativeSignal(e.data.answer);"
+        "asyncWorker.postMessage({ value: 21 });",
+        "worker-async-echo.js",
+        NULL));
+    signal_state_pump(runtime, &echo);
+    CHECK(echo.number == 42);
+    signal_state_destroy(&echo);
 }
 
 typedef struct wrong_thread_state {
@@ -432,6 +496,11 @@ int main(void) {
     config.resolve_worker_script = worker_script_resolver;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     test_workers(runtime);
+    qjsi_runtime_destroy(runtime);
+
+    config.resolve_worker_script = async_worker_script_resolver;
+    CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    test_async_workers(runtime);
     qjsi_runtime_destroy(runtime);
 
     for (int index = 0; index < 10; index++) {

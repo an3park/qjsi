@@ -52,9 +52,12 @@ loop.
 ## Workers
 
 Each `Worker` owns a separate dedicated-thread QJSI runtime and QuickJS heap.
-`new Worker("name.js")` asks the embedder's script resolver for classic-script
-source. Messages cross runtime boundaries as serialized data and are delivered
-as event-loop tasks; QuickJS values are never shared.
+`new Worker("name.js")` returns immediately and asks the embedder's script
+resolver for classic-script source. The resolver may complete later from any
+thread; failures are delivered through `Worker.onerror`. Messages cross runtime
+boundaries as serialized data and are delivered as event-loop tasks; QuickJS
+values are never shared. Parent-to-worker messages posted before the script
+resolves are queued until the worker starts.
 
 The supported worker surface is `postMessage`, `onmessage`, `onerror`,
 `terminate`, and worker-global `self`, `postMessage`, `onmessage`, and `close`.

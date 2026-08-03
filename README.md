@@ -19,7 +19,9 @@ Native or C++.
 
 ES module loading, networking, and filesystem APIs are intentionally deferred.
 Evaluated code and worker sources run as classic scripts. Worker names are
-resolved by an embedder callback rather than read from the network or disk.
+resolved by an embedder callback that may complete asynchronously — for
+example after fetching a remote URL — rather than by built-in network or disk
+I/O.
 
 ## Build the portable core
 
@@ -50,11 +52,23 @@ This creates `ios/Artifacts/QJSI.xcframework`. Add the local `ios` Swift
 package to an application and import `QJSI`.
 
 ```swift
-let runtime = try QJSIRuntime { name in
-    name == "double.js"
-        ? "onmessage = e => postMessage(e.data * 2)"
-        : nil
-}
+let runtime = try QJSIRuntime(
+    workerScriptResolver: { name, resolve, reject in
+        if name == "double.js" {
+            resolve("onmessage = e => postMessage(e.data * 2)")
+        } else if let url = URL(string: name), url.scheme == "https" {
+            URLSession.shared.dataTask(with: url) { data, _, error in
+                if let data, let source = String(data: data, encoding: .utf8) {
+                    resolve(source)
+                } else {
+                    reject(error ?? QJSIWorkerScriptError("fetch failed"))
+                }
+            }.resume()
+        } else {
+            reject(QJSIWorkerScriptError("unknown worker"))
+        }
+    }
+)
 try runtime.installFunction("nativeLog") { values in
     print(try values[0].string())
     return nil
@@ -76,9 +90,15 @@ The AAR is written to
 `android/qjsi/build/outputs/aar/qjsi-release.aar`.
 
 ```kotlin
-QJSIRuntime { name ->
-    if (name == "double.js") "onmessage = e => postMessage(e.data * 2)" else null
-}.use { runtime ->
+QJSIRuntime(
+    workerScriptResolver = { name, resolve, reject ->
+        if (name == "double.js") {
+            resolve("onmessage = e => postMessage(e.data * 2)")
+        } else {
+            reject("unknown worker")
+        }
+    },
+).use { runtime ->
     runtime.installFunction("nativeLog") { message ->
         println(message)
         null

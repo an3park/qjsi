@@ -27,6 +27,7 @@ extern "C" {
 
 typedef struct qjsi_runtime qjsi_runtime_t;
 typedef struct qjsi_value qjsi_value_t;
+typedef struct qjsi_worker_script_request qjsi_worker_script_request_t;
 
 typedef enum qjsi_status {
     QJSI_OK = 0,
@@ -70,14 +71,16 @@ typedef void (*qjsi_wake_fn)(
     void *user_data);
 
 /*
- * Resolves a Worker script name. The returned source must be allocated with
- * malloc-compatible storage; QJSI releases it with qjsi_string_free().
+ * Starts resolving a Worker script specifier. `new Worker(...)` returns the
+ * Worker object immediately. Call qjsi_worker_script_request_resolve or
+ * qjsi_worker_script_request_reject exactly once, synchronously from this
+ * callback or later from any thread. Failures are delivered to Worker.onerror.
+ * The callback may run on a dedicated worker thread for nested workers.
  */
-typedef qjsi_status_t (*qjsi_worker_script_resolver_fn)(
+typedef void (*qjsi_worker_script_resolver_fn)(
     qjsi_runtime_t *runtime,
     const char *specifier,
-    char **out_source,
-    size_t *out_length,
+    qjsi_worker_script_request_t *request,
     void *user_data);
 
 typedef struct qjsi_runtime_config {
@@ -139,6 +142,19 @@ QJSI_API qjsi_status_t qjsi_runtime_post(
     qjsi_runtime_t *runtime,
     qjsi_task_fn task,
     void *user_data);
+
+/*
+ * Completes an outstanding Worker script request. Both functions are
+ * thread-safe and become no-ops after the first settle or Worker.terminate().
+ * `source` is copied; `length` may be zero to use strlen(source).
+ */
+QJSI_API void qjsi_worker_script_request_resolve(
+    qjsi_worker_script_request_t *request,
+    const char *source,
+    size_t length);
+QJSI_API void qjsi_worker_script_request_reject(
+    qjsi_worker_script_request_t *request,
+    const char *message);
 
 QJSI_API qjsi_status_t qjsi_eval(
     qjsi_runtime_t *runtime,

@@ -15,11 +15,15 @@ struct ContentView: View {
     private let runtime: QJSIRuntime?
 
     init() {
-        runtime = try? QJSIRuntime { specifier in
-            specifier == "worker.js"
-                ? "onmessage = event => postMessage(event.data * 2);"
-                : nil
-        }
+        runtime = try? QJSIRuntime(
+            workerScriptResolver: { specifier, resolve, reject in
+                if specifier == "worker.js" {
+                    resolve("onmessage = event => postMessage(event.data * 2);")
+                } else {
+                    reject(QJSIWorkerScriptError("unknown worker"))
+                }
+            }
+        )
     }
 
     private func addLine(message: String) {

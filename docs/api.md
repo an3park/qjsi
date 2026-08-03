@@ -80,8 +80,12 @@ runs.
 ## Workers
 
 Set `resolve_worker_script` in `qjsi_runtime_config_t` to enable
-`new Worker("name.js")`. The callback returns malloc-compatible, UTF-8 classic
-script source; QJSI releases it with `qjsi_string_free`.
+`new Worker("name.js")`. The constructor returns the Worker object immediately.
+The resolver must call `qjsi_worker_script_request_resolve` or
+`qjsi_worker_script_request_reject` exactly once, either synchronously or later
+from any thread. Resolved source is classic UTF-8 script text copied by QJSI.
+Rejection and script evaluation failures are delivered to `Worker.onerror`.
+Messages posted before the script resolves are queued until the worker starts.
 
 Worker instances expose `postMessage`, `onmessage`, `onerror`, and `terminate`.
 Worker globals expose `self`, `postMessage`, `onmessage`, and `close`. Workers

@@ -9,6 +9,12 @@ typedef enum qjsi_worker_delivery_kind {
     QJSI_WORKER_DELIVER_ERROR,
 } qjsi_worker_delivery_kind_t;
 
+typedef enum qjsi_worker_load_state {
+    QJSI_WORKER_LOAD_PENDING = 0,
+    QJSI_WORKER_LOAD_READY,
+    QJSI_WORKER_LOAD_FAILED
+} qjsi_worker_load_state_t;
+
 typedef struct qjsi_worker_delivery {
     qjsi_worker_t *worker;
     qjsi_worker_delivery_kind_t kind;
@@ -17,11 +23,22 @@ typedef struct qjsi_worker_delivery {
     size_t length;
 } qjsi_worker_delivery_t;
 
+typedef struct qjsi_worker_pending_message {
+    char *payload;
+    size_t length;
+    struct qjsi_worker_pending_message *next;
+} qjsi_worker_pending_message_t;
+
 typedef struct qjsi_clone_stack {
     JSValueConst *values;
     size_t count;
     size_t capacity;
 } qjsi_clone_stack_t;
+
+struct qjsi_worker_script_request {
+    qjsi_worker_t *worker;
+    atomic_bool settled;
+};
 
 struct qjsi_worker {
     qjsi_runtime_t *parent;
@@ -29,6 +46,10 @@ struct qjsi_worker {
     JSValue parent_object;
     uint32_t id;
     atomic_bool terminated;
+    qjsi_worker_load_state_t load_state;
+    qjsi_worker_script_request_t request;
+    qjsi_worker_pending_message_t *pending_head;
+    qjsi_worker_pending_message_t *pending_tail;
     bool owns_parent_object;
     bool object_finalized;
     struct qjsi_worker *next;
@@ -339,10 +360,29 @@ static JSValue qjsi_worker_send(
     if (argc < 1) {
         return JS_ThrowTypeError(context, "postMessage requires a value");
     }
+    if (!to_parent && worker->load_state == QJSI_WORKER_LOAD_FAILED) {
+        return JS_ThrowTypeError(context, "Worker failed to load");
+    }
     char *payload = NULL;
     size_t length = 0;
     if (qjsi_serialize(context, argv[0], &payload, &length) < 0) {
         return JS_EXCEPTION;
+    }
+    if (!to_parent && worker->load_state == QJSI_WORKER_LOAD_PENDING) {
+        qjsi_worker_pending_message_t *pending = calloc(1, sizeof(*pending));
+        if (pending == NULL) {
+            free(payload);
+            return JS_ThrowOutOfMemory(context);
+        }
+        pending->payload = payload;
+        pending->length = length;
+        if (worker->pending_tail == NULL) {
+            worker->pending_head = pending;
+        } else {
+            worker->pending_tail->next = pending;
+        }
+        worker->pending_tail = pending;
+        return JS_UNDEFINED;
     }
     if (qjsi_worker_queue_delivery(
             worker, to_parent, QJSI_WORKER_DELIVER_MESSAGE, payload, length) < 0) {
@@ -367,6 +407,37 @@ static void qjsi_worker_startup_free(void *opaque) {
     if (startup != NULL) {
         free(startup->source);
         free(startup);
+    }
+}
+
+static void qjsi_worker_clear_pending(qjsi_worker_t *worker) {
+    qjsi_worker_pending_message_t *pending = worker->pending_head;
+    worker->pending_head = NULL;
+    worker->pending_tail = NULL;
+    while (pending != NULL) {
+        qjsi_worker_pending_message_t *next = pending->next;
+        free(pending->payload);
+        free(pending);
+        pending = next;
+    }
+}
+
+static void qjsi_worker_flush_pending(qjsi_worker_t *worker) {
+    qjsi_worker_pending_message_t *pending = worker->pending_head;
+    worker->pending_head = NULL;
+    worker->pending_tail = NULL;
+    while (pending != NULL) {
+        qjsi_worker_pending_message_t *next = pending->next;
+        if (qjsi_worker_queue_delivery(
+                worker,
+                false,
+                QJSI_WORKER_DELIVER_MESSAGE,
+                pending->payload,
+                pending->length) < 0) {
+            free(pending->payload);
+        }
+        free(pending);
+        pending = next;
     }
 }
 
@@ -395,12 +466,218 @@ static qjsi_status_t qjsi_worker_start(
     return status;
 }
 
+static qjsi_status_t qjsi_worker_start_child(
+    qjsi_runtime_t *parent, qjsi_worker_t *worker, char *source) {
+    qjsi_runtime_config_t child_config = parent->config;
+    child_config.threading_mode = QJSI_THREADING_DEDICATED;
+    child_config.on_wake = NULL;
+    qjsi_status_t status = qjsi_runtime_create(&child_config, &worker->child);
+    if (status != QJSI_OK) {
+        free(source);
+        return status;
+    }
+    worker->child->worker_scope = worker;
+    status = qjsi_internal_dispatch(
+        worker->child, qjsi_worker_install_scope_task, NULL);
+    if (status != QJSI_OK) {
+        qjsi_runtime_destroy(worker->child);
+        worker->child = NULL;
+        free(source);
+        return status;
+    }
+
+    qjsi_worker_startup_t *startup = calloc(1, sizeof(*startup));
+    if (startup == NULL) {
+        qjsi_runtime_destroy(worker->child);
+        worker->child = NULL;
+        free(source);
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    startup->worker = worker;
+    startup->source = source;
+    status = qjsi_internal_post(
+        worker->child,
+        qjsi_worker_start,
+        startup,
+        qjsi_worker_startup_free,
+        NULL);
+    if (status != QJSI_OK) {
+        qjsi_worker_startup_free(startup);
+        qjsi_runtime_destroy(worker->child);
+        worker->child = NULL;
+        return status;
+    }
+    worker->load_state = QJSI_WORKER_LOAD_READY;
+    qjsi_worker_flush_pending(worker);
+    return QJSI_OK;
+}
+
+typedef struct qjsi_worker_settle_data {
+    qjsi_worker_t *worker;
+    char *source;
+    char *message;
+    bool success;
+} qjsi_worker_settle_data_t;
+
+static void qjsi_worker_settle_free(void *opaque) {
+    qjsi_worker_settle_data_t *data = opaque;
+    if (data != NULL) {
+        free(data->source);
+        free(data->message);
+        free(data);
+    }
+}
+
+static qjsi_status_t qjsi_worker_apply_settle(
+    qjsi_runtime_t *runtime, void *opaque) {
+    qjsi_worker_settle_data_t *data = opaque;
+    qjsi_worker_t *worker = data->worker;
+    (void)runtime;
+    if (atomic_load_explicit(&worker->terminated, memory_order_acquire) ||
+        worker->load_state != QJSI_WORKER_LOAD_PENDING) {
+        return QJSI_OK;
+    }
+    if (!data->success) {
+        worker->load_state = QJSI_WORKER_LOAD_FAILED;
+        qjsi_worker_clear_pending(worker);
+        const char *message =
+            data->message != NULL ? data->message : "Worker script could not be resolved";
+        char *copy = strdup(message);
+        if (copy != NULL) {
+            qjsi_worker_queue_delivery(
+                worker,
+                true,
+                QJSI_WORKER_DELIVER_ERROR,
+                copy,
+                strlen(copy));
+        }
+        return QJSI_OK;
+    }
+    char *source = data->source;
+    data->source = NULL;
+    if (source == NULL) {
+        worker->load_state = QJSI_WORKER_LOAD_FAILED;
+        qjsi_worker_clear_pending(worker);
+        char *copy = strdup("Worker script could not be resolved");
+        if (copy != NULL) {
+            qjsi_worker_queue_delivery(
+                worker,
+                true,
+                QJSI_WORKER_DELIVER_ERROR,
+                copy,
+                strlen(copy));
+        }
+        return QJSI_OK;
+    }
+    qjsi_status_t status = qjsi_worker_start_child(runtime, worker, source);
+    if (status != QJSI_OK) {
+        worker->load_state = QJSI_WORKER_LOAD_FAILED;
+        qjsi_worker_clear_pending(worker);
+        const char *message = qjsi_status_string(status);
+        char *copy = strdup(message != NULL ? message : "could not start Worker");
+        if (copy != NULL) {
+            qjsi_worker_queue_delivery(
+                worker,
+                true,
+                QJSI_WORKER_DELIVER_ERROR,
+                copy,
+                strlen(copy));
+        }
+    }
+    return QJSI_OK;
+}
+
+static bool qjsi_worker_request_settle(qjsi_worker_script_request_t *request) {
+    if (request == NULL) {
+        return false;
+    }
+    return !atomic_exchange_explicit(&request->settled, true, memory_order_acq_rel);
+}
+
+static void qjsi_worker_post_settle(
+    qjsi_worker_script_request_t *request,
+    bool success,
+    const char *source,
+    size_t length,
+    const char *message) {
+    if (success && source == NULL) {
+        success = false;
+        message = "Worker script could not be resolved";
+    }
+    if (!qjsi_worker_request_settle(request)) {
+        return;
+    }
+    qjsi_worker_t *worker = request->worker;
+    if (worker == NULL ||
+        atomic_load_explicit(&worker->terminated, memory_order_acquire) ||
+        worker->parent == NULL) {
+        return;
+    }
+    qjsi_worker_settle_data_t *data = calloc(1, sizeof(*data));
+    if (data == NULL) {
+        return;
+    }
+    data->worker = worker;
+    data->success = success;
+    if (success) {
+        if (length == 0) {
+            length = strlen(source);
+        }
+        data->source = malloc(length + 1);
+        if (data->source == NULL) {
+            free(data);
+            return;
+        }
+        memcpy(data->source, source, length);
+        data->source[length] = '\0';
+    } else if (message != NULL) {
+        data->message = strdup(message);
+        if (data->message == NULL) {
+            free(data);
+            return;
+        }
+    }
+    if (qjsi_internal_post(
+            worker->parent,
+            qjsi_worker_apply_settle,
+            data,
+            qjsi_worker_settle_free,
+            NULL) != QJSI_OK) {
+        qjsi_worker_settle_free(data);
+    }
+}
+
+void qjsi_worker_script_request_resolve(
+    qjsi_worker_script_request_t *request,
+    const char *source,
+    size_t length) {
+    if (source == NULL) {
+        qjsi_worker_script_request_reject(
+            request, "Worker script could not be resolved");
+        return;
+    }
+    qjsi_worker_post_settle(request, true, source, length, NULL);
+}
+
+void qjsi_worker_script_request_reject(
+    qjsi_worker_script_request_t *request,
+    const char *message) {
+    qjsi_worker_post_settle(
+        request,
+        false,
+        NULL,
+        0,
+        message != NULL ? message : "Worker script could not be resolved");
+}
+
 static void qjsi_worker_terminate(qjsi_worker_t *worker) {
     if (worker == NULL ||
         atomic_exchange_explicit(
             &worker->terminated, true, memory_order_acq_rel)) {
         return;
     }
+    atomic_store_explicit(&worker->request.settled, true, memory_order_release);
+    qjsi_worker_clear_pending(worker);
     if (worker->parent != NULL && worker->parent->worker_count > 0) {
         worker->parent->worker_count--;
     }
@@ -436,46 +713,21 @@ static JSValue qjsi_worker_constructor(
     if (specifier == NULL) {
         return JS_EXCEPTION;
     }
-    char *source = NULL;
-    size_t source_length = 0;
-    qjsi_status_t status = parent->config.resolve_worker_script(
-        parent,
-        specifier,
-        &source,
-        &source_length,
-        parent->config.user_data);
-    JS_FreeCString(context, specifier);
-    if (status != QJSI_OK || source == NULL) {
-        free(source);
-        return JS_ThrowReferenceError(context, "Worker script could not be resolved");
-    }
-    if (source_length == 0) {
-        source_length = strlen(source);
-    }
-    if (source_length == SIZE_MAX) {
-        free(source);
-        return JS_ThrowRangeError(context, "Worker script is too large");
-    }
-    char *terminated_source = malloc(source_length + 1);
-    if (terminated_source == NULL) {
-        free(source);
-        return JS_ThrowOutOfMemory(context);
-    }
-    memcpy(terminated_source, source, source_length);
-    terminated_source[source_length] = '\0';
-    free(source);
 
     qjsi_worker_t *worker = calloc(1, sizeof(*worker));
     if (worker == NULL) {
-        free(terminated_source);
+        JS_FreeCString(context, specifier);
         return JS_ThrowOutOfMemory(context);
     }
     worker->parent = parent;
     worker->id = parent->next_worker_id++;
     atomic_init(&worker->terminated, false);
+    atomic_init(&worker->request.settled, false);
+    worker->request.worker = worker;
+    worker->load_state = QJSI_WORKER_LOAD_PENDING;
     worker->parent_object = JS_NewObjectClass(context, parent->worker_class);
     if (JS_IsException(worker->parent_object)) {
-        free(terminated_source);
+        JS_FreeCString(context, specifier);
         free(worker);
         return JS_EXCEPTION;
     }
@@ -494,55 +746,17 @@ static JSValue qjsi_worker_constructor(
     JS_SetPropertyStr(context, worker->parent_object, "onmessage", JS_NULL);
     JS_SetPropertyStr(context, worker->parent_object, "onerror", JS_NULL);
 
-    qjsi_runtime_config_t child_config = parent->config;
-    child_config.threading_mode = QJSI_THREADING_DEDICATED;
-    child_config.on_wake = NULL;
-    status = qjsi_runtime_create(&child_config, &worker->child);
-    if (status != QJSI_OK) {
-        JSValue result = worker->parent_object;
-        JS_SetOpaque(result, NULL);
-        free(worker);
-        free(terminated_source);
-        JS_FreeValue(context, result);
-        return JS_ThrowInternalError(context, "could not create Worker runtime");
-    }
-    worker->child->worker_scope = worker;
-    status = qjsi_internal_dispatch(
-        worker->child, qjsi_worker_install_scope_task, NULL);
-    if (status != QJSI_OK) {
-        qjsi_runtime_destroy(worker->child);
-        JS_SetOpaque(worker->parent_object, NULL);
-        JS_FreeValue(context, worker->parent_object);
-        free(worker);
-        free(terminated_source);
-        return JS_ThrowInternalError(context, "could not initialize Worker runtime");
-    }
-
     worker->next = parent->workers;
     parent->workers = worker;
     parent->worker_count++;
     JSValue result = JS_DupValue(context, worker->parent_object);
-    qjsi_worker_startup_t *startup = calloc(1, sizeof(*startup));
-    if (startup == NULL) {
-        free(terminated_source);
-        qjsi_worker_terminate(worker);
-        JS_FreeValue(context, result);
-        return JS_ThrowOutOfMemory(context);
-    }
-    startup->worker = worker;
-    startup->source = terminated_source;
-    status = qjsi_internal_post(
-        worker->child,
-        qjsi_worker_start,
-        startup,
-        qjsi_worker_startup_free,
-        NULL);
-    if (status != QJSI_OK) {
-        qjsi_worker_startup_free(startup);
-        qjsi_worker_terminate(worker);
-        JS_FreeValue(context, result);
-        return JS_ThrowInternalError(context, "could not start Worker runtime");
-    }
+
+    parent->config.resolve_worker_script(
+        parent,
+        specifier,
+        &worker->request,
+        parent->config.user_data);
+    JS_FreeCString(context, specifier);
     return result;
 }
 
@@ -685,6 +899,8 @@ void qjsi_workers_shutdown(qjsi_runtime_t *runtime) {
     while (worker != NULL) {
         qjsi_worker_t *next = worker->next;
         atomic_store_explicit(&worker->terminated, true, memory_order_release);
+        atomic_store_explicit(&worker->request.settled, true, memory_order_release);
+        qjsi_worker_clear_pending(worker);
         if (worker->child != NULL) {
             qjsi_runtime_destroy(worker->child);
             worker->child = NULL;

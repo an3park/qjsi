@@ -1,13 +1,33 @@
 import Foundation
 import CQJSI
 
-public typealias QJSIWorkerScriptResolver = @Sendable (String) -> String?
+/// Resolves a worker script specifier to classic JavaScript source.
+///
+/// Call `resolve` or `reject` exactly once. You may call either synchronously
+/// or later from any thread (for example after a network fetch).
+/// `new Worker(...)` returns immediately; failures are delivered to
+/// `Worker.onerror`. The resolver may be invoked from a dedicated worker
+/// thread when a worker creates a nested worker.
+public typealias QJSIWorkerScriptResolver = @Sendable (
+    _ specifier: String,
+    _ resolve: @escaping @Sendable (String) -> Void,
+    _ reject: @escaping @Sendable (Error) -> Void
+) -> Void
 
 public struct QJSIError: Error, CustomStringConvertible {
     public let status: qjsi_status_t
     public let message: String
 
     public var description: String { message }
+}
+
+public struct QJSIWorkerScriptError: Error, CustomStringConvertible {
+    public let message: String
+    public var description: String { message }
+
+    public init(_ message: String) {
+        self.message = message
+    }
 }
 
 public final class QJSIValue {
@@ -131,30 +151,30 @@ private let runtimeWakeBridge: qjsi_wake_fn = { _, delayMilliseconds, context in
 }
 
 private let workerResolverBridge: qjsi_worker_script_resolver_fn = {
-    _, specifier, outputSource, outputLength, context in
-    guard
-        let specifier,
-        let outputSource,
-        let context
-    else {
-        return QJSI_ERROR_INVALID_ARGUMENT
+    _, specifier, request, context in
+    guard let request else { return }
+    guard let specifier, let context else {
+        qjsi_worker_script_request_reject(request, "invalid argument")
+        return
     }
     let box = Unmanaged<RuntimeBridgeBox>.fromOpaque(context).takeUnretainedValue()
-    guard let source = box.resolver?(String(cString: specifier)) else {
-        return QJSI_ERROR_INVALID_ARGUMENT
+    guard let resolver = box.resolver else {
+        qjsi_worker_script_request_reject(
+            request,
+            "no Worker script resolver is configured"
+        )
+        return
     }
-    let bytes = Array(source.utf8) + [0]
-    guard let allocation = malloc(bytes.count) else {
-        return QJSI_ERROR_OUT_OF_MEMORY
-    }
-    bytes.withUnsafeBytes { buffer in
-        if let baseAddress = buffer.baseAddress {
-            memcpy(allocation, baseAddress, bytes.count)
+    let name = String(cString: specifier)
+    resolver(name, { source in
+        source.withCString { cString in
+            qjsi_worker_script_request_resolve(request, cString, 0)
         }
-    }
-    outputSource.pointee = allocation.assumingMemoryBound(to: CChar.self)
-    outputLength?.pointee = bytes.count - 1
-    return QJSI_OK
+    }, { error in
+        String(describing: error).withCString { cString in
+            qjsi_worker_script_request_reject(request, cString)
+        }
+    })
 }
 
 public final class QJSIRuntime {
@@ -164,6 +184,12 @@ public final class QJSIRuntime {
     private var scheduledDeadline: UInt64?
     private var values: [WeakValueBox] = []
 
+    /// Creates a JavaScript runtime.
+    ///
+    /// - Parameter workerScriptResolver: Starts resolving the string passed to
+    ///   `new Worker(...)`. Call the provided `resolve` or `reject` callback
+    ///   with classic JavaScript source or an error. Workers are unavailable
+    ///   when no resolver is provided.
     public init(workerScriptResolver: QJSIWorkerScriptResolver? = nil) throws {
         precondition(Thread.isMainThread, "QJSIRuntime must be created on the main thread")
         let bridge = Unmanaged.passRetained(
