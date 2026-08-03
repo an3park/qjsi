@@ -27,6 +27,7 @@ extern "C" {
 
 typedef struct qjsi_runtime qjsi_runtime_t;
 typedef struct qjsi_value qjsi_value_t;
+typedef struct qjsi_worker_script_request qjsi_worker_script_request_t;
 
 typedef enum qjsi_status {
     QJSI_OK = 0,
@@ -34,7 +35,8 @@ typedef enum qjsi_status {
     QJSI_ERROR_OUT_OF_MEMORY,
     QJSI_ERROR_JS_EXCEPTION,
     QJSI_ERROR_RUNTIME_STOPPED,
-    QJSI_ERROR_TYPE
+    QJSI_ERROR_TYPE,
+    QJSI_ERROR_WRONG_THREAD
 } qjsi_status_t;
 
 typedef enum qjsi_value_type {
@@ -52,10 +54,43 @@ typedef void (*qjsi_unhandled_exception_fn)(
     const char *message,
     void *user_data);
 
+typedef enum qjsi_threading_mode {
+    QJSI_THREADING_CURRENT = 0,
+    QJSI_THREADING_DEDICATED
+} qjsi_threading_mode_t;
+
+/*
+ * Requests that the owner thread pump the runtime. delay_ms is zero for
+ * immediately queued work and positive for the next timer deadline. The
+ * callback may run on any posting thread, must be thread-safe, and must
+ * schedule rather than re-enter or destroy the runtime.
+ */
+typedef void (*qjsi_wake_fn)(
+    qjsi_runtime_t *runtime,
+    int64_t delay_ms,
+    void *user_data);
+
+/*
+ * Starts resolving a Worker script specifier. `new Worker(...)` returns the
+ * Worker object immediately. Call qjsi_worker_script_request_resolve or
+ * qjsi_worker_script_request_reject exactly once, synchronously from this
+ * callback or later from any thread. Failures are delivered to Worker.onerror.
+ * The callback may run on a dedicated worker thread for nested workers.
+ */
+typedef void (*qjsi_worker_script_resolver_fn)(
+    qjsi_runtime_t *runtime,
+    const char *specifier,
+    qjsi_worker_script_request_t *request,
+    void *user_data);
+
 typedef struct qjsi_runtime_config {
     size_t memory_limit_bytes;
     size_t max_stack_bytes;
     qjsi_unhandled_exception_fn on_unhandled_exception;
+    qjsi_threading_mode_t threading_mode;
+    qjsi_wake_fn on_wake;
+    qjsi_worker_script_resolver_fn resolve_worker_script;
+    uint32_t max_workers;
     void *user_data;
 } qjsi_runtime_config_t;
 
@@ -100,10 +135,26 @@ QJSI_API qjsi_status_t qjsi_runtime_create(
     qjsi_runtime_t **out_runtime);
 QJSI_API void qjsi_runtime_destroy(qjsi_runtime_t *runtime);
 QJSI_API bool qjsi_runtime_is_js_thread(qjsi_runtime_t *runtime);
+QJSI_API qjsi_status_t qjsi_runtime_pump(qjsi_runtime_t *runtime);
+/* Returns an absolute monotonic deadline in milliseconds, or -1. */
+QJSI_API int64_t qjsi_runtime_next_deadline(qjsi_runtime_t *runtime);
 QJSI_API qjsi_status_t qjsi_runtime_post(
     qjsi_runtime_t *runtime,
     qjsi_task_fn task,
     void *user_data);
+
+/*
+ * Completes an outstanding Worker script request. Both functions are
+ * thread-safe and become no-ops after the first settle or Worker.terminate().
+ * `source` is copied; `length` may be zero to use strlen(source).
+ */
+QJSI_API void qjsi_worker_script_request_resolve(
+    qjsi_worker_script_request_t *request,
+    const char *source,
+    size_t length);
+QJSI_API void qjsi_worker_script_request_reject(
+    qjsi_worker_script_request_t *request,
+    const char *message);
 
 QJSI_API qjsi_status_t qjsi_eval(
     qjsi_runtime_t *runtime,

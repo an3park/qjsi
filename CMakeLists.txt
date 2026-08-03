@@ -25,6 +25,7 @@ find_package(Threads REQUIRED)
 add_library(qjsi STATIC
     core/src/event_loop.c
     core/src/runtime.c
+    core/src/workers.c
 )
 add_library(QJSI::qjsi ALIAS qjsi)
 

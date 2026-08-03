@@ -10,6 +10,7 @@ qjsi_runtime_t *runtime = NULL;
 qjsi_runtime_config_t config = {
     .memory_limit_bytes = 32 * 1024 * 1024,
     .max_stack_bytes = 1024 * 1024,
+    .threading_mode = QJSI_THREADING_CURRENT,
 };
 qjsi_status_t status = qjsi_runtime_create(&config, &runtime);
 
@@ -20,6 +21,11 @@ qjsi_to_number(result, &number);
 qjsi_value_release(result);
 qjsi_runtime_destroy(runtime);
 ```
+
+Current-thread mode is the default. Its owner must call `qjsi_runtime_pump`
+when `on_wake` requests immediate work or a timer deadline. Calls from another
+thread return `QJSI_ERROR_WRONG_THREAD`; use `qjsi_runtime_post` for
+cross-thread work. Dedicated mode owns a pthread and pumps itself.
 
 When evaluation fails, the status is `QJSI_ERROR_JS_EXCEPTION` and
 `qjsi_last_exception(runtime)` describes the most recent exception. The
@@ -71,10 +77,33 @@ The callback runs on the JS thread and may safely evaluate code or manipulate
 values. The embedder owns `user_data` and must keep it alive until the callback
 runs.
 
+## Workers
+
+Set `resolve_worker_script` in `qjsi_runtime_config_t` to enable
+`new Worker("name.js")`. The constructor returns the Worker object immediately.
+The resolver must call `qjsi_worker_script_request_resolve` or
+`qjsi_worker_script_request_reject` exactly once, either synchronously or later
+from any thread. Resolved source is classic UTF-8 script text copied by QJSI.
+Rejection and script evaluation failures are delivered to `Worker.onerror`.
+Messages posted before the script resolves are queued until the worker starts.
+
+Worker instances expose `postMessage`, `onmessage`, `onerror`, and `terminate`.
+Worker globals expose `self`, `postMessage`, `onmessage`, and `close`. Workers
+may create nested workers and inherit the resolver, memory limits, and
+`max_workers` setting.
+
+Messages are cloned through the supported JSON-shaped subset: null, booleans,
+finite numbers, strings, arrays, and plain objects. Functions, symbols,
+bigints, special objects, `undefined`, and cyclic graphs throw a JavaScript
+exception. Transfer lists, shared memory, module workers, `importScripts`,
+networking, and filesystem loading are not provided.
+
 ## Lifecycle rules
 
 - Release every value before `qjsi_runtime_destroy`.
 - Do not race destruction with another QJSI call.
-- Do not destroy a runtime from its JS thread.
+- Create, synchronously use, and destroy current-thread runtimes on their owner.
+- Dedicated runtimes may request `close` internally but are joined by a parent
+  or non-owner thread.
 - Keep callback user data alive until its finalizer runs.
-- Dispatch UI work from host callbacks to the platform UI thread.
+- Root host callbacks in the mobile wrappers already run on the UI thread.

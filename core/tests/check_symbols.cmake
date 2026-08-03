@@ -13,6 +13,16 @@ if(NOT symbols MATCHES "qjsi_runtime_create")
     message(FATAL_ERROR "QJSI public symbols are missing from ${LIBRARY}")
 endif()
 
+if(NOT symbols MATCHES "qjsi_runtime_pump" OR
+   NOT symbols MATCHES "qjsi_runtime_next_deadline")
+    message(FATAL_ERROR "QJSI runtime pump symbols are missing from ${LIBRARY}")
+endif()
+
+if(NOT symbols MATCHES "qjsi_worker_script_request_resolve" OR
+   NOT symbols MATCHES "qjsi_worker_script_request_reject")
+    message(FATAL_ERROR "QJSI worker script settle symbols are missing from ${LIBRARY}")
+endif()
+
 if(symbols MATCHES "[ \t]_?JS_[A-Za-z0-9_]+")
     message(FATAL_ERROR "QuickJS symbols leaked into the QJSI core archive")
 endif()
