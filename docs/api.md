@@ -26,11 +26,50 @@ Current-thread mode is the default. Its owner must call `qjsi_runtime_pump`
 when `on_wake` requests immediate work or a timer deadline. Calls from another
 thread return `QJSI_ERROR_WRONG_THREAD`; use `qjsi_runtime_post` for
 cross-thread work. Dedicated mode owns a pthread and pumps itself.
+`qjsi_runtime_has_pending_work` is true while timers, promise jobs, queued
+tasks, or child Workers may still produce work.
 
 When evaluation fails, the status is `QJSI_ERROR_JS_EXCEPTION` and
 `qjsi_last_exception(runtime)` describes the most recent exception. The
 returned pointer remains owned by the runtime and is replaced by the next
 exception.
+
+## ES modules
+
+Set `load_module` in `qjsi_runtime_config_t` to enable `import`, dynamic
+`import()`, and module Workers. The callback receives a normalized module name
+and must return malloc'd UTF-8 source (freed by QJSI) or NULL on failure.
+
+```c
+static char *load_module(
+    qjsi_runtime_t *runtime,
+    const char *module_name,
+    size_t *out_length,
+    void *user_data) {
+    (void)runtime;
+    (void)user_data;
+    /* read module_name from disk or an in-memory map */
+    char *source = /* ... */;
+    *out_length = strlen(source);
+    return source;
+}
+
+qjsi_runtime_config_t config = {
+    .load_module = load_module,
+};
+qjsi_eval_module(
+    runtime,
+    "import { answer } from './lib.js'; export default answer;",
+    "main.js",
+    true,
+    &result);
+```
+
+`qjsi_eval` remains classic-script evaluation. `qjsi_eval_module` compiles as a
+module, sets `import.meta.url` / `import.meta.main`, runs the module, and
+drains top-level await. Relative specifiers use QuickJS's default normalizer
+(join against the importing module path). Absolute paths and bare names are
+passed through for the embedder to interpret.
 
 ## Values
 
@@ -79,24 +118,32 @@ runs.
 
 ## Workers
 
-Set `resolve_worker_script` in `qjsi_runtime_config_t` to enable
-`new Worker("name.js")`. The constructor returns the Worker object immediately.
-The resolver must call `qjsi_worker_script_request_resolve` or
-`qjsi_worker_script_request_reject` exactly once, either synchronously or later
-from any thread. Resolved source is classic UTF-8 script text copied by QJSI.
-Rejection and script evaluation failures are delivered to `Worker.onerror`.
-Messages posted before the script resolves are queued until the worker starts.
+`new Worker("name.js")` requires either `load_module` or
+`resolve_worker_script`.
+
+When `load_module` is set, the constructor loads the specifier as an ES module
+(`JS_LoadModule`) relative to the calling script or module. Nested imports
+inside the worker use the same loader. Failures are delivered to
+`Worker.onerror`.
+
+Otherwise set `resolve_worker_script` for classic-script workers. The
+constructor returns the Worker object immediately. The resolver must call
+`qjsi_worker_script_request_resolve` or `qjsi_worker_script_request_reject`
+exactly once, either synchronously or later from any thread. Resolved source is
+classic UTF-8 script text copied by QJSI. Messages posted before the script
+resolves are queued until the worker starts.
 
 Worker instances expose `postMessage`, `onmessage`, `onerror`, and `terminate`.
 Worker globals expose `self`, `postMessage`, `onmessage`, and `close`. Workers
-may create nested workers and inherit the resolver, memory limits, and
+may create nested workers and inherit the loader/resolver, memory limits, and
 `max_workers` setting.
 
 Messages are cloned through the supported JSON-shaped subset: null, booleans,
 finite numbers, strings, arrays, and plain objects. Functions, symbols,
 bigints, special objects, `undefined`, and cyclic graphs throw a JavaScript
-exception. Transfer lists, shared memory, module workers, `importScripts`,
-networking, and filesystem loading are not provided.
+exception. Transfer lists, shared memory, `importScripts`, networking, and
+built-in filesystem APIs are not provided; the CLI supplies filesystem loading
+through `load_module`.
 
 ## Lifecycle rules
 

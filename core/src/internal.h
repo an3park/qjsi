@@ -49,8 +49,17 @@ struct qjsi_runtime {
     atomic_bool stopping;
     qjsi_status_t startup_status;
     char *last_exception;
+    char *script_or_module_name;
     qjsi_runtime_config_t config;
 };
+
+JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value);
+int qjsi_internal_set_import_meta(
+    JSContext *context,
+    JSValueConst module_value,
+    bool use_realpath,
+    bool is_main);
+void qjsi_internal_set_script_name(qjsi_runtime_t *runtime, const char *name);
 
 struct qjsi_value {
     qjsi_runtime_t *runtime;

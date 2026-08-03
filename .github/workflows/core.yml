@@ -23,12 +23,16 @@ jobs:
   test:
     # Draft PRs still match `opened`; skip the job so no deploy/notify.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         compiler: [gcc, clang]
+        exclude:
+          - os: macos-latest
+            compiler: gcc
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,7 +40,7 @@ jobs:
           persist-credentials: false
       - uses: hendrikmuhs/ccache-action@v1
         with:
-          key: core-${{ matrix.compiler }}
+          key: core-${{ matrix.os }}-${{ matrix.compiler }}
       - name: Configure
         env:
           CC: ${{ matrix.compiler }}
@@ -44,12 +48,18 @@ jobs:
           cmake -S . -B build
           -DCMAKE_BUILD_TYPE=Debug
           -DQJSI_BUILD_TESTS=ON
+          -DQJSI_BUILD_CLI=ON
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
       - name: Build
         run: cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
+      - name: CLI smoke
+        run: |
+          ./build/cli/qjsi -v
+          ./build/cli/qjsi -e 'print(1+1)'
+          ./build/cli/qjsi samples/cli/main.js
 
   sanitizers:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 typedef struct qjsi_host_function_state {
     qjsi_runtime_t *runtime;
@@ -55,6 +60,165 @@ static JSClassDef qjsi_host_object_class_definition = {
     .finalizer = qjsi_host_object_finalizer,
     .exotic = &qjsi_host_object_exotic,
 };
+
+void qjsi_internal_set_script_name(qjsi_runtime_t *runtime, const char *name) {
+    if (runtime == NULL) {
+        return;
+    }
+    free(runtime->script_or_module_name);
+    runtime->script_or_module_name = NULL;
+    if (name != NULL) {
+        runtime->script_or_module_name = strdup(name);
+    }
+}
+
+int qjsi_internal_set_import_meta(
+    JSContext *context,
+    JSValueConst module_value,
+    bool use_realpath,
+    bool is_main) {
+    if (!JS_IsModule(module_value)) {
+        return -1;
+    }
+    JSModuleDef *module = JS_VALUE_GET_PTR(module_value);
+    JSAtom module_name_atom = JS_GetModuleName(context, module);
+    const char *module_name = JS_AtomToCString(context, module_name_atom);
+    JS_FreeAtom(context, module_name_atom);
+    if (module_name == NULL) {
+        return -1;
+    }
+
+    char url[PATH_MAX + 16];
+    if (strchr(module_name, ':') != NULL) {
+        if (snprintf(url, sizeof(url), "%s", module_name) >= (int)sizeof(url)) {
+            JS_FreeCString(context, module_name);
+            JS_ThrowTypeError(context, "module name too long");
+            return -1;
+        }
+    } else {
+        strcpy(url, "file://");
+        if (use_realpath) {
+            if (realpath(module_name, url + strlen(url)) == NULL) {
+                if (snprintf(
+                        url,
+                        sizeof(url),
+                        "file://%s",
+                        module_name) >= (int)sizeof(url)) {
+                    JS_FreeCString(context, module_name);
+                    JS_ThrowTypeError(context, "module name too long");
+                    return -1;
+                }
+            }
+        } else if (snprintf(
+                       url, sizeof(url), "file://%s", module_name) >=
+                   (int)sizeof(url)) {
+            JS_FreeCString(context, module_name);
+            JS_ThrowTypeError(context, "module name too long");
+            return -1;
+        }
+    }
+    JS_FreeCString(context, module_name);
+
+    JSValue meta = JS_GetImportMeta(context, module);
+    if (JS_IsException(meta)) {
+        return -1;
+    }
+    JS_DefinePropertyValueStr(
+        context, meta, "url", JS_NewString(context, url), JS_PROP_C_W_E);
+    JS_DefinePropertyValueStr(
+        context, meta, "main", JS_NewBool(context, is_main), JS_PROP_C_W_E);
+    JS_FreeValue(context, meta);
+    return 0;
+}
+
+JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value) {
+    for (;;) {
+        JSPromiseStateEnum state = JS_PromiseState(runtime->context, value);
+        if (state == JS_PROMISE_FULFILLED) {
+            JSValue result = JS_PromiseResult(runtime->context, value);
+            JS_FreeValue(runtime->context, value);
+            return result;
+        }
+        if (state == JS_PROMISE_REJECTED) {
+            JSValue result = JS_Throw(
+                runtime->context, JS_PromiseResult(runtime->context, value));
+            JS_FreeValue(runtime->context, value);
+            return result;
+        }
+        if (state != JS_PROMISE_PENDING) {
+            return value;
+        }
+
+        qjsi_event_loop_fire_due(runtime);
+        JSContext *job_context = NULL;
+        int err = JS_ExecutePendingJob(runtime->js_runtime, &job_context);
+        if (err < 0) {
+            qjsi_internal_report_exception(runtime);
+        } else if (err == 0) {
+            int64_t deadline = qjsi_event_loop_next_deadline(runtime);
+            int64_t now = qjsi_monotonic_milliseconds();
+            if (deadline >= 0 && deadline <= now) {
+                continue;
+            }
+            if (deadline >= 0) {
+                struct timespec pause = {
+                    .tv_sec = (deadline - now) / 1000,
+                    .tv_nsec = ((deadline - now) % 1000) * 1000000L,
+                };
+                nanosleep(&pause, NULL);
+            } else {
+                struct timespec pause = {.tv_nsec = 1000 * 1000};
+                nanosleep(&pause, NULL);
+            }
+        }
+    }
+}
+
+static JSModuleDef *qjsi_module_loader_bridge(
+    JSContext *context,
+    const char *module_name,
+    void *opaque,
+    JSValueConst attributes) {
+    (void)opaque;
+    (void)attributes;
+    qjsi_runtime_t *runtime = JS_GetContextOpaque(context);
+    if (runtime == NULL || runtime->config.load_module == NULL ||
+        module_name == NULL) {
+        JS_ThrowReferenceError(
+            context, "could not load module '%s'", module_name);
+        return NULL;
+    }
+
+    size_t length = 0;
+    char *source = runtime->config.load_module(
+        runtime, module_name, &length, runtime->config.user_data);
+    if (source == NULL) {
+        JS_ThrowReferenceError(
+            context, "could not load module '%s'", module_name);
+        return NULL;
+    }
+    if (length == 0) {
+        length = strlen(source);
+    }
+
+    JSValue compiled = JS_Eval(
+        context,
+        source,
+        length,
+        module_name,
+        JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    free(source);
+    if (JS_IsException(compiled)) {
+        return NULL;
+    }
+    if (qjsi_internal_set_import_meta(context, compiled, true, false) < 0) {
+        JS_FreeValue(context, compiled);
+        return NULL;
+    }
+    JSModuleDef *module = JS_VALUE_GET_PTR(compiled);
+    JS_FreeValue(context, compiled);
+    return module;
+}
 
 static qjsi_status_t qjsi_register_classes(qjsi_runtime_t *runtime) {
     JS_NewClassID(runtime->js_runtime, &runtime->host_function_class);
@@ -116,6 +280,14 @@ static qjsi_status_t qjsi_runtime_initialize(qjsi_runtime_t *runtime) {
     }
     JS_SetInterruptHandler(
         runtime->js_runtime, qjsi_interrupt_handler, runtime);
+    if (runtime->config.load_module != NULL) {
+        JS_SetModuleLoaderFunc2(
+            runtime->js_runtime,
+            NULL,
+            qjsi_module_loader_bridge,
+            NULL,
+            runtime);
+    }
     runtime->context = JS_NewContext(runtime->js_runtime);
     if (runtime->context == NULL) {
         return QJSI_ERROR_OUT_OF_MEMORY;
@@ -201,6 +373,8 @@ static void qjsi_runtime_cleanup(qjsi_runtime_t *runtime) {
         JS_FreeRuntime(runtime->js_runtime);
         runtime->js_runtime = NULL;
     }
+    free(runtime->script_or_module_name);
+    runtime->script_or_module_name = NULL;
 }
 
 static void *qjsi_runtime_thread(void *opaque) {
@@ -512,6 +686,25 @@ int64_t qjsi_runtime_next_deadline(qjsi_runtime_t *runtime) {
     return qjsi_event_loop_next_deadline(runtime);
 }
 
+bool qjsi_runtime_has_pending_work(qjsi_runtime_t *runtime) {
+    if (runtime == NULL || !qjsi_runtime_is_js_thread(runtime)) {
+        return false;
+    }
+    if (runtime->worker_count > 0) {
+        return true;
+    }
+    if (JS_IsJobPending(runtime->js_runtime)) {
+        return true;
+    }
+    if (qjsi_event_loop_next_deadline(runtime) >= 0) {
+        return true;
+    }
+    pthread_mutex_lock(&runtime->mutex);
+    bool has_tasks = runtime->tasks_head != NULL;
+    pthread_mutex_unlock(&runtime->mutex);
+    return has_tasks;
+}
+
 typedef struct qjsi_public_task {
     qjsi_task_fn function;
     void *user_data;
@@ -583,19 +776,52 @@ typedef struct qjsi_eval_data {
     const char *source;
     const char *filename;
     qjsi_value_t **result;
+    bool as_module;
+    bool is_main;
 } qjsi_eval_data_t;
 
 static qjsi_status_t qjsi_eval_task(qjsi_runtime_t *runtime, void *opaque) {
     qjsi_eval_data_t *data = opaque;
-    JSValue value = JS_Eval(
-        runtime->context,
-        data->source,
-        strlen(data->source),
-        data->filename,
-        JS_EVAL_TYPE_GLOBAL);
-    if (JS_IsException(value)) {
-        qjsi_internal_capture_exception(runtime);
-        return QJSI_ERROR_JS_EXCEPTION;
+    qjsi_internal_set_script_name(runtime, data->filename);
+    JSValue value;
+    if (data->as_module) {
+        value = JS_Eval(
+            runtime->context,
+            data->source,
+            strlen(data->source),
+            data->filename,
+            JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(value)) {
+            qjsi_internal_capture_exception(runtime);
+            return QJSI_ERROR_JS_EXCEPTION;
+        }
+        if (qjsi_internal_set_import_meta(
+                runtime->context, value, true, data->is_main) < 0) {
+            JS_FreeValue(runtime->context, value);
+            qjsi_internal_capture_exception(runtime);
+            return QJSI_ERROR_JS_EXCEPTION;
+        }
+        value = JS_EvalFunction(runtime->context, value);
+        if (JS_IsException(value)) {
+            qjsi_internal_capture_exception(runtime);
+            return QJSI_ERROR_JS_EXCEPTION;
+        }
+        value = qjsi_internal_await(runtime, value);
+        if (JS_IsException(value)) {
+            qjsi_internal_capture_exception(runtime);
+            return QJSI_ERROR_JS_EXCEPTION;
+        }
+    } else {
+        value = JS_Eval(
+            runtime->context,
+            data->source,
+            strlen(data->source),
+            data->filename,
+            JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(value)) {
+            qjsi_internal_capture_exception(runtime);
+            return QJSI_ERROR_JS_EXCEPTION;
+        }
     }
     if (data->result != NULL) {
         *data->result = qjsi_internal_wrap(runtime, value);
@@ -620,6 +846,30 @@ qjsi_status_t qjsi_eval(
         .source = source,
         .filename = filename == NULL ? "<eval>" : filename,
         .result = out_value,
+        .as_module = false,
+        .is_main = false,
+    };
+    return qjsi_internal_dispatch(runtime, qjsi_eval_task, &data);
+}
+
+qjsi_status_t qjsi_eval_module(
+    qjsi_runtime_t *runtime,
+    const char *source,
+    const char *filename,
+    bool is_main,
+    qjsi_value_t **out_value) {
+    if (runtime == NULL || source == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    if (out_value != NULL) {
+        *out_value = NULL;
+    }
+    qjsi_eval_data_t data = {
+        .source = source,
+        .filename = filename == NULL ? "<module>" : filename,
+        .result = out_value,
+        .as_module = true,
+        .is_main = is_main,
     };
     return qjsi_internal_dispatch(runtime, qjsi_eval_task, &data);
 }
