@@ -19,6 +19,7 @@ build_slice() {
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
     -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE="$directory/lib" \
     -DQJSI_BUILD_TESTS=OFF \
+    -DQJSI_BUILD_CLI=OFF \
     -DQJS_ENABLE_INSTALL=OFF
   cmake --build "$directory" --config Release --target qjsi qjs
   xcrun libtool -static \
