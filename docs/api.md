@@ -100,46 +100,27 @@ networking, and filesystem loading are not provided.
 
 ## Native modules
 
-`console` is always installed. Privileged bindings are injected as
-`__qjsi_internals`, a short bootstrap script publishes the public API, then
-`__qjsi_internals` is deleted.
+`console` is always installed. Embedders add optional APIs (filesystem, device
+bridges, and so on) as external native modules. See
+[Creating native modules](native-modules.md) for the full guide.
 
-External modules are registered per runtime and loaded from JavaScript:
+Short form:
 
 ```c
-static qjsi_status_t populate(
-    qjsi_runtime_t *runtime,
-    qjsi_value_t *internals,
-    void *user_data) {
-    (void)user_data;
-    qjsi_value_t *fn = NULL;
-    /* attach privileged host functions to internals */
-    qjsi_set_property(internals, "readFile", fn);
-    qjsi_value_release(fn);
-    return QJSI_OK;
-}
-
-static const char bootstrap[] =
-    "(function (internals) {\n"
-    "  return { readFile: (path) => internals.readFile(path) };\n"
-    "})(__qjsi_internals);\n";
-
 qjsi_native_module_def_t def = {
     .name = "fs",
-    .populate_internals = populate,
-    .bootstrap_js = bootstrap,
+    .populate_internals = fs_populate, /* fill __qjsi_internals */
+    .bootstrap_js =
+        "(function (internals) {\n"
+        "  return { readFile: (path) => internals.readFile(path) };\n"
+        "})(__qjsi_internals);\n",
 };
 qjsi_runtime_register_native_module(runtime, &def);
 ```
 
 ```js
-const fs = loadNativeModule('fs'); // exports object, not a global
-loadNativeModule('fs') === fs;     // cached
+const fs = loadNativeModule('fs'); // cached exports object, not a global
 ```
-
-`loadNativeModule` throws if the name is unregistered. Replacing a registration
-drops the cached exports for that name. Worker runtimes inherit registrations
-from their parent.
 
 ## Lifecycle rules
 

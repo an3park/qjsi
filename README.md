@@ -109,4 +109,5 @@ QJSIRuntime(
 ```
 
 See [the architecture guide](docs/architecture.md) for threading and ownership,
-and [the API guide](docs/api.md) for embedding details.
+[the API guide](docs/api.md) for embedding details, and
+[Creating native modules](docs/native-modules.md) for external module plugins.
