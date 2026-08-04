@@ -12,6 +12,8 @@ Native or C++.
 - Synchronous evaluation and native task dispatch
 - Reference-counted values, host functions, and host objects
 - Promises, `queueMicrotask`, `setTimeout`, and `setInterval`
+- Auto-installed `console` / `print`, plus embedder native modules via
+  `loadNativeModule`
 - iOS 13+ XCFramework with a Swift wrapper
 - Android API 24+ AAR with a Kotlin/JNI wrapper
 - `arm64` iOS devices, `arm64`/`x86_64` simulators, and Android
