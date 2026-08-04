@@ -31,6 +31,10 @@ if(NOT symbols MATCHES "qjsi_runtime_has_pending_work")
     message(FATAL_ERROR "QJSI pending-work symbol is missing from ${LIBRARY}")
 endif()
 
+if(NOT symbols MATCHES "qjsi_runtime_register_native_module")
+    message(FATAL_ERROR "QJSI native module symbols are missing from ${LIBRARY}")
+endif()
+
 if(symbols MATCHES "[ \t]_?JS_[A-Za-z0-9_]+")
     message(FATAL_ERROR "QuickJS symbols leaked into the QJSI core archive")
 endif()

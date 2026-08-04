@@ -300,6 +300,9 @@ static qjsi_status_t qjsi_runtime_initialize(qjsi_runtime_t *runtime) {
     if (status == QJSI_OK) {
         status = qjsi_workers_install(runtime);
     }
+    if (status == QJSI_OK) {
+        status = qjsi_native_modules_install(runtime);
+    }
     return status;
 }
 
@@ -366,6 +369,7 @@ static void qjsi_runtime_cleanup(qjsi_runtime_t *runtime) {
 
     if (runtime->context != NULL) {
         qjsi_event_loop_clear(runtime);
+        qjsi_native_modules_cleanup(runtime);
         JS_FreeContext(runtime->context);
         runtime->context = NULL;
     }

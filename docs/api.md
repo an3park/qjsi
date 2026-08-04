@@ -145,6 +145,30 @@ exception. Transfer lists, shared memory, `importScripts`, networking, and
 built-in filesystem APIs are not provided; the CLI supplies filesystem loading
 through `load_module`.
 
+## Native modules
+
+`console` is always installed. Embedders add optional APIs (filesystem, device
+bridges, and so on) as external native modules. See
+[Creating native modules](native-modules.md) for the full guide.
+
+Short form:
+
+```c
+qjsi_native_module_def_t def = {
+    .name = "fs",
+    .populate_internals = fs_populate, /* fill __qjsi_internals */
+    .bootstrap_js =
+        "(function (internals) {\n"
+        "  return { readFile: (path) => internals.readFile(path) };\n"
+        "})(__qjsi_internals);\n",
+};
+qjsi_runtime_register_native_module(runtime, &def);
+```
+
+```js
+const fs = loadNativeModule('fs'); // cached exports object, not a global
+```
+
 ## Lifecycle rules
 
 - Release every value before `qjsi_runtime_destroy`.
