@@ -303,6 +303,10 @@ static void worker_script_resolver(
         source = "function {";
     } else if (strcmp(specifier, "loop.js") == 0) {
         source = "for (;;) {}";
+    } else if (strcmp(specifier, "native-module-worker.js") == 0) {
+        source =
+            "const mod = loadNativeModule('testmod');"
+            "postMessage(mod.value);";
     } else if (strcmp(specifier, "missing.js") == 0) {
         qjsi_worker_script_request_reject(request, "missing worker script");
         return;
@@ -464,6 +468,123 @@ static void test_wrong_thread(qjsi_runtime_t *runtime) {
     CHECK(state.status == QJSI_ERROR_WRONG_THREAD);
 }
 
+static qjsi_status_t testmod_populate(
+    qjsi_runtime_t *runtime,
+    qjsi_value_t *internals,
+    void *user_data) {
+    (void)user_data;
+    qjsi_value_t *answer = NULL;
+    CHECK_OK(qjsi_new_number(runtime, 7, &answer));
+    CHECK_OK(qjsi_set_property(internals, "answer", answer));
+    qjsi_value_release(answer);
+    return QJSI_OK;
+}
+
+static void test_console(qjsi_runtime_t *runtime) {
+    qjsi_value_t *console = NULL;
+    CHECK_OK(qjsi_get_global(runtime, "console", &console));
+    CHECK(qjsi_value_type(console) == QJSI_TYPE_OBJECT);
+    qjsi_value_release(console);
+
+    qjsi_value_t *shape = NULL;
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "typeof console.log === 'function' &&"
+        " typeof console.error === 'function' &&"
+        " typeof __qjsi_internals === 'undefined'",
+        "console-shape.js",
+        &shape));
+    bool ok = false;
+    CHECK_OK(qjsi_to_bool(shape, &ok));
+    CHECK(ok);
+    qjsi_value_release(shape);
+}
+
+static void test_native_modules(qjsi_runtime_t *runtime) {
+    static const char bootstrap[] =
+        "(function (internals) {\n"
+        "  return { value: internals.answer, tag: 'testmod' };\n"
+        "})(__qjsi_internals);\n";
+    qjsi_native_module_def_t def = {
+        .name = "testmod",
+        .populate_internals = testmod_populate,
+        .bootstrap_js = bootstrap,
+    };
+    CHECK_OK(qjsi_runtime_register_native_module(runtime, &def));
+
+    qjsi_value_t *first = NULL;
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "loadNativeModule('testmod')",
+        "native-module-load.js",
+        &first));
+    CHECK(qjsi_value_type(first) == QJSI_TYPE_OBJECT);
+
+    qjsi_value_t *value = NULL;
+    CHECK_OK(qjsi_get_property(first, "value", &value));
+    double number = 0;
+    CHECK_OK(qjsi_to_number(value, &number));
+    CHECK(number == 7);
+    qjsi_value_release(value);
+
+    qjsi_value_t *same = NULL;
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const a = loadNativeModule('testmod');"
+        "const b = loadNativeModule('testmod');"
+        "a === b",
+        "native-module-cache.js",
+        &same));
+    bool identical = false;
+    CHECK_OK(qjsi_to_bool(same, &identical));
+    CHECK(identical);
+    qjsi_value_release(same);
+    qjsi_value_release(first);
+
+    CHECK(qjsi_eval(
+        runtime,
+        "loadNativeModule('missing')",
+        "native-module-missing.js",
+        NULL) == QJSI_ERROR_JS_EXCEPTION);
+
+    qjsi_value_t *no_global = NULL;
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "typeof globalThis.testmod === 'undefined'",
+        "native-module-no-global.js",
+        &no_global));
+    bool missing_global = false;
+    CHECK_OK(qjsi_to_bool(no_global, &missing_global));
+    CHECK(missing_global);
+    qjsi_value_release(no_global);
+}
+
+static void test_native_modules_worker(qjsi_runtime_t *runtime) {
+    static const char bootstrap[] =
+        "(function (internals) {\n"
+        "  return { value: internals.answer };\n"
+        "})(__qjsi_internals);\n";
+    qjsi_native_module_def_t def = {
+        .name = "testmod",
+        .populate_internals = testmod_populate,
+        .bootstrap_js = bootstrap,
+    };
+    CHECK_OK(qjsi_runtime_register_native_module(runtime, &def));
+
+    signal_state_t loaded;
+    signal_state_init(&loaded);
+    install_signal(runtime, &loaded);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const worker = new Worker('native-module-worker.js');"
+        "worker.onmessage = e => nativeSignal(e.data);",
+        "native-module-worker-parent.js",
+        NULL));
+    signal_state_pump(runtime, &loaded);
+    CHECK(loaded.number == 7);
+    signal_state_destroy(&loaded);
+}
+
 int main(void) {
     CHECK(strcmp(qjsi_version_string(), "0.1.0") == 0);
     qjsi_runtime_t *runtime = NULL;
@@ -478,6 +599,8 @@ int main(void) {
     test_eval_and_values(runtime);
     test_host_function(runtime);
     test_host_object(runtime);
+    test_console(runtime);
+    test_native_modules(runtime);
     test_event_loop(runtime, true);
     test_post(runtime, true);
     test_wrong_thread(runtime);
@@ -488,6 +611,8 @@ int main(void) {
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     CHECK(!qjsi_runtime_is_js_thread(runtime));
     test_eval_and_values(runtime);
+    test_console(runtime);
+    test_native_modules(runtime);
     test_post(runtime, false);
     test_event_loop(runtime, false);
     qjsi_runtime_destroy(runtime);
@@ -496,6 +621,7 @@ int main(void) {
     config.resolve_worker_script = worker_script_resolver;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     test_workers(runtime);
+    test_native_modules_worker(runtime);
     qjsi_runtime_destroy(runtime);
 
     config.resolve_worker_script = async_worker_script_resolver;

@@ -466,6 +466,12 @@ static qjsi_status_t qjsi_worker_start(
     return status;
 }
 
+static qjsi_status_t qjsi_worker_inherit_native_modules_task(
+    qjsi_runtime_t *runtime, void *opaque) {
+    const qjsi_runtime_t *parent = opaque;
+    return qjsi_native_modules_inherit(runtime, parent);
+}
+
 static qjsi_status_t qjsi_worker_start_child(
     qjsi_runtime_t *parent, qjsi_worker_t *worker, char *source) {
     qjsi_runtime_config_t child_config = parent->config;
@@ -473,6 +479,14 @@ static qjsi_status_t qjsi_worker_start_child(
     child_config.on_wake = NULL;
     qjsi_status_t status = qjsi_runtime_create(&child_config, &worker->child);
     if (status != QJSI_OK) {
+        free(source);
+        return status;
+    }
+    status = qjsi_internal_dispatch(
+        worker->child, qjsi_worker_inherit_native_modules_task, parent);
+    if (status != QJSI_OK) {
+        qjsi_runtime_destroy(worker->child);
+        worker->child = NULL;
         free(source);
         return status;
     }

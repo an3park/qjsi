@@ -85,8 +85,27 @@ destroy the runtime.
 Platform wrappers provide deterministic `close` methods and fallback cleanup in
 deinitializers.
 
+## Native modules
+
+QJSI installs some APIs directly from C when no JavaScript wrapper is needed
+(`setTimeout`, `queueMicrotask`, `Worker`). Installable features use a shared
+bootstrap protocol instead:
+
+1. C builds a temporary `globalThis.__qjsi_internals` object with privileged
+   bindings.
+2. Embedded classic script runs an IIFE that receives those internals.
+3. C deletes `__qjsi_internals`.
+
+Internal modules such as `console` auto-install on every runtime (root and
+workers) and publish globals. External modules are registered per runtime with
+`qjsi_runtime_register_native_module` and activated only when script calls
+`loadNativeModule(name)`, which returns a cached exports object and does not
+set globals. Worker children inherit the parent's registration table but keep a
+separate exports cache. See [Creating native modules](native-modules.md).
+
 ## Deferred capabilities
 
-Version 0.1 does not install a module loader and does not expose networking or
-filesystem primitives. Those capabilities require an embedder-defined policy
-and asynchronous I/O integration, and will be designed separately.
+Version 0.1 does not install an ES module loader and does not expose networking
+or filesystem primitives. External native modules can supply those later under
+embedder policy. `URL` and `fetch` are planned as future internal modules using
+the same `__qjsi_internals` bootstrap.

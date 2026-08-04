@@ -127,6 +127,29 @@ typedef struct qjsi_host_object_callbacks {
 
 typedef void (*qjsi_task_fn)(qjsi_runtime_t *runtime, void *user_data);
 
+/*
+ * External native modules are registered per runtime and activated from JS with
+ * loadNativeModule(name), which returns a cached exports object and does not
+ * install globals. populate_internals fills a temporary __qjsi_internals object;
+ * bootstrap_js is classic script whose completion value is the exports object,
+ * typically:
+ *   (function (internals) { return { ... }; })(__qjsi_internals);
+ * finalize runs on runtime destroy for modules registered on that runtime
+ * (not for copies inherited by Worker children).
+ */
+typedef qjsi_status_t (*qjsi_native_module_populate_fn)(
+    qjsi_runtime_t *runtime,
+    qjsi_value_t *internals,
+    void *user_data);
+
+typedef struct qjsi_native_module_def {
+    const char *name;
+    qjsi_native_module_populate_fn populate_internals;
+    const char *bootstrap_js;
+    void *user_data;
+    qjsi_host_object_finalize_fn finalize;
+} qjsi_native_module_def_t;
+
 QJSI_API const char *qjsi_version_string(void);
 QJSI_API const char *qjsi_status_string(qjsi_status_t status);
 
@@ -161,6 +184,14 @@ QJSI_API qjsi_status_t qjsi_eval(
     const char *source,
     const char *filename,
     qjsi_value_t **out_value);
+
+/*
+ * Register or replace an external native module on this runtime. Replacing a
+ * name drops any cached loadNativeModule exports for that name.
+ */
+QJSI_API qjsi_status_t qjsi_runtime_register_native_module(
+    qjsi_runtime_t *runtime,
+    const qjsi_native_module_def_t *def);
 
 QJSI_API qjsi_value_t *qjsi_value_retain(qjsi_value_t *value);
 QJSI_API void qjsi_value_release(qjsi_value_t *value);

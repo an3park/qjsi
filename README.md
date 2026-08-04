@@ -12,6 +12,7 @@ Native or C++.
 - Synchronous evaluation and native task dispatch
 - Reference-counted values, host functions, and host objects
 - Promises, `queueMicrotask`, `setTimeout`, and `setInterval`
+- Auto-installed `console`, plus embedder native modules via `loadNativeModule`
 - iOS 13+ XCFramework with a Swift wrapper
 - Android API 24+ AAR with a Kotlin/JNI wrapper
 - `arm64` iOS devices, `arm64`/`x86_64` simulators, and Android
@@ -108,4 +109,5 @@ QJSIRuntime(
 ```
 
 See [the architecture guide](docs/architecture.md) for threading and ownership,
-and [the API guide](docs/api.md) for embedding details.
+[the API guide](docs/api.md) for embedding details, and
+[Creating native modules](docs/native-modules.md) for external module plugins.
