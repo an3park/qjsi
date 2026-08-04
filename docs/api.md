@@ -100,7 +100,7 @@ networking, and filesystem loading are not provided.
 
 ## Native modules
 
-`console` and `print` are always installed. Privileged bindings are injected as
+`console` is always installed. Privileged bindings are injected as
 `__qjsi_internals`, a short bootstrap script publishes the public API, then
 `__qjsi_internals` is deleted.
 

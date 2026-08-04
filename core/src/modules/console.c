@@ -30,7 +30,6 @@ static const char qjsi_console_bootstrap[] =
     "    error: function () { write(2, arguments); }\n"
     "  };\n"
     "  globalThis.console = consoleObject;\n"
-    "  globalThis.print = function () { write(1, arguments); };\n"
     "})(__qjsi_internals);\n";
 
 static JSValue qjsi_console_write(

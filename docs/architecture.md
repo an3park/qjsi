@@ -96,12 +96,12 @@ bootstrap protocol instead:
 2. Embedded classic script runs an IIFE that receives those internals.
 3. C deletes `__qjsi_internals`.
 
-Internal modules such as `console` / `print` auto-install on every runtime
-(root and workers) and publish globals. External modules are registered per
-runtime with `qjsi_runtime_register_native_module` and activated only when
-script calls `loadNativeModule(name)`, which returns a cached exports object
-and does not set globals. Worker children inherit the parent's registration
-table but keep a separate exports cache.
+Internal modules such as `console` auto-install on every runtime (root and
+workers) and publish globals. External modules are registered per runtime with
+`qjsi_runtime_register_native_module` and activated only when script calls
+`loadNativeModule(name)`, which returns a cached exports object and does not
+set globals. Worker children inherit the parent's registration table but keep a
+separate exports cache.
 
 ## Deferred capabilities
 

@@ -486,17 +486,11 @@ static void test_console(qjsi_runtime_t *runtime) {
     CHECK(qjsi_value_type(console) == QJSI_TYPE_OBJECT);
     qjsi_value_release(console);
 
-    qjsi_value_t *print_fn = NULL;
-    CHECK_OK(qjsi_get_global(runtime, "print", &print_fn));
-    CHECK(qjsi_value_type(print_fn) == QJSI_TYPE_FUNCTION);
-    qjsi_value_release(print_fn);
-
     qjsi_value_t *shape = NULL;
     CHECK_OK(qjsi_eval(
         runtime,
         "typeof console.log === 'function' &&"
         " typeof console.error === 'function' &&"
-        " typeof print === 'function' &&"
         " typeof __qjsi_internals === 'undefined'",
         "console-shape.js",
         &shape));
