@@ -85,11 +85,13 @@ let runtime = try QJSIRuntime(
         }
     }
 )
-try runtime.installFunction("nativeLog") { values in
+try runtime.createNativeModule("sample").export("log") { values in
     print(try values[0].string())
     return nil
 }
-let answer = try runtime.evaluate("nativeLog('ready'); 6 * 7")
+let answer = try runtime.evaluate(
+    "const { log } = loadNativeModule('sample'); log('ready'); 6 * 7"
+)
 print(try answer.number())
 ```
 
@@ -115,11 +117,12 @@ QJSIRuntime(
         }
     },
 ).use { runtime ->
-    runtime.installFunction("nativeLog") { message ->
+    val sample = runtime.createNativeModule("sample")
+    sample.export("log") { message ->
         println(message)
         null
     }
-    println(runtime.evaluate("nativeLog('ready'); 6 * 7"))
+    println(runtime.evaluate("const { log } = loadNativeModule('sample'); log('ready'); 6 * 7"))
 }
 ```
 

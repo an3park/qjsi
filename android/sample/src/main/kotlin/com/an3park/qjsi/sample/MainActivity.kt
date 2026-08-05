@@ -23,16 +23,18 @@ class MainActivity : Activity() {
                 }
             },
         )
-        runtime.installFunction("nativeLog") { message ->
+        val sample = runtime.createNativeModule("sample")
+        sample.export("log") { message ->
             output.text = message ?: "undefined"
             null
         }
         val result = runtime.evaluate(
             """
-            Promise.resolve().then(() => nativeLog("promise ready"));
-            setTimeout(() => nativeLog("timer ready"), 25);
+            const { log } = loadNativeModule('sample');
+            Promise.resolve().then(() => log("promise ready"));
+            setTimeout(() => log("timer ready"), 25);
             const worker = new Worker("worker.js");
-            worker.onmessage = event => nativeLog("worker: " + event.data);
+            worker.onmessage = event => log("worker: " + event.data);
             worker.postMessage(21);
             6 * 7
             """.trimIndent(),

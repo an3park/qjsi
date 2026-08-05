@@ -1,21 +1,88 @@
 # Creating native modules
 
-QJSI separates privileged native bindings from the public JavaScript API with a
-short bootstrap protocol. Use it when a feature needs a JS wrapper around host
-functions. Keep pure C installs for APIs that need no JS layer (`setTimeout`,
-`queueMicrotask`, `Worker`).
+Embedders add native functionality through **native modules**. JavaScript loads
+them with `loadNativeModule(name)`, which returns a cached exports object and
+does not install globals.
 
-## Internal vs external
+## Recommended: bidirectional module API
+
+Use `qjsi_native_module_create` for constants, sync/async functions both ways,
+and events both ways. Swift and Kotlin wrap this C API thinly.
+
+```c
+qjsi_native_module_t *module = NULL;
+qjsi_native_module_create(runtime, "sample", &module);
+
+qjsi_value_t *platform = NULL;
+qjsi_new_string(runtime, "linux", &platform);
+qjsi_native_module_export_value(module, "platform", platform);
+qjsi_value_release(platform);
+
+qjsi_native_module_export_function(
+    module, "log", 1, log_fn, NULL, NULL);
+qjsi_native_module_export_async(
+    module, "load", 1, load_fn, NULL, NULL);
+qjsi_native_module_on(module, "tap", on_tap, NULL, NULL);
+
+/* After JS has loaded the module: */
+qjsi_native_module_emit(module, "progress", payload);
+qjsi_native_module_call(module, "validate", argc, argv, &out);
+qjsi_native_module_call_async(module, "fetch", 0, NULL, on_result, NULL);
+
+qjsi_native_module_release(module);
+```
+
+```js
+const sample = loadNativeModule('sample');
+sample.platform;
+sample.log('ready');
+await sample.load('/x');
+
+sample.export('validate', (n) => n > 0);
+sample.export('fetch', async () => 'ok');
+
+sample.addListener('progress', (p) => console.log(p));
+sample.removeListener('progress', handler);
+sample.emit('tap', { x: 1 });
+```
+
+| Capability | Native | JavaScript |
+| --- | --- | --- |
+| Constant → JS | `export_value` | `sample.platform` |
+| Fn → JS (sync) | `export_function` | `sample.log(...)` |
+| Fn → JS (async) | `export_async` + deferred | `await sample.load(...)` |
+| Fn → native | `call` / `call_async` | `sample.export('name', fn)` |
+| Event → JS | `emit` | `addListener` / `removeListener` |
+| Event → native | `on` | `sample.emit(...)` |
+
+Rules:
+
+- Call `export_*` and `on` **before** the first `loadNativeModule` for that name.
+- Reserved export names: `export`, `emit`, `addListener`, `removeListener`.
+- `export_value` snapshots undefined/null/bool/number/string only.
+- Async host exports become Promises; resolve or reject the deferred exactly once
+  (any thread).
+- `call_async` unwraps a returned Promise; the result callback owns a successful
+  value.
+- Re-creating the same name replaces the prior registration.
+- Worker children inherit registrations and keep a separate exports cache.
+
+Swift / Kotlin: `runtime.createNativeModule("sample")` then `export` / `on` /
+`emit` / `call` — same semantics, no bootstrap logic in the wrappers.
+
+## Advanced: custom bootstrap
+
+For a custom JS wrapper around privileged host bindings, use
+`qjsi_runtime_register_native_module` with your own bootstrap script. Internal
+modules such as `console` use the same protocol.
 
 | Kind | Who installs | How JS sees it |
 | --- | --- | --- |
 | Internal (core) | Auto on every runtime create | Globals (`console`) |
-| External (embedder) | `qjsi_runtime_register_native_module` | `loadNativeModule('name')` returns exports |
+| High-level external | `qjsi_native_module_create` | `loadNativeModule('name')` |
+| Custom external | `qjsi_runtime_register_native_module` | `loadNativeModule('name')` |
 
-Both use the same install steps. Internal modules set `globalThis` properties.
-External modules **must return an exports object** and must not install globals.
-
-## Install protocol
+### Install protocol
 
 Every install runs this sequence on the JS thread:
 
@@ -49,9 +116,9 @@ Do not leave `__qjsi_internals` on the global object. QJSI deletes it after
 eval; keep bootstrap scripts free of a trailing `delete` so the completion
 value stays the exports object for external modules.
 
-## Creating an external module
+### Creating a custom external module
 
-### 1. Implement privileged host functions
+#### 1. Implement privileged host functions
 
 Host callbacks run on the JS thread. Ownership rules match the rest of QJSI:
 returned values transfer to QJSI; release any values you create that you do not
@@ -75,7 +142,6 @@ static qjsi_value_t *fs_read_file(
         return NULL;
     }
 
-    /* Read path under your own policy; example omitted. */
     const char *contents = "";
     qjsi_value_t *result = NULL;
     qjsi_status_t status = qjsi_new_string(runtime, contents, &result);
@@ -84,7 +150,7 @@ static qjsi_value_t *fs_read_file(
 }
 ```
 
-### 2. Populate `__qjsi_internals`
+#### 2. Populate `__qjsi_internals`
 
 `populate_internals` receives an empty object. Attach host functions or other
 values the bootstrap may call. It runs lazily on the first
@@ -110,7 +176,7 @@ static qjsi_status_t fs_populate(
 
 `populate_internals` may be `NULL` when the bootstrap needs no native bindings.
 
-### 3. Embed the bootstrap script
+#### 3. Embed the bootstrap script
 
 Keep the source as a C string for now. The script’s **completion value must be
 an object**; otherwise `loadNativeModule` throws a TypeError.
@@ -126,14 +192,7 @@ static const char fs_bootstrap[] =
     "})(__qjsi_internals);\n";
 ```
 
-Use the bootstrap to validate arguments, shape a stable public API, and hide
-privileged helpers. Prefer thin wrappers over re-implementing logic in C when
-JS is enough.
-
-### 4. Register on the runtime
-
-Registration is **per runtime**, on the owner / JS thread (same rules as other
-synchronous QJSI APIs).
+#### 4. Register on the runtime
 
 ```c
 qjsi_native_module_def_t def = {
@@ -145,33 +204,6 @@ qjsi_native_module_def_t def = {
 };
 qjsi_status_t status = qjsi_runtime_register_native_module(runtime, &def);
 ```
-
-Field notes:
-
-- `name` — string passed to `loadNativeModule(name)`. Must be non-empty.
-- `bootstrap_js` — required classic script source (copied by QJSI).
-- `user_data` / `finalize` — optional. `finalize` runs on **this** runtime’s
-  destroy for modules you registered here. Worker-inherited copies do not call
-  `finalize` again.
-
-Re-registering the same name replaces the definition and drops any cached
-exports for that name.
-
-### 5. Load from JavaScript
-
-```js
-const fs = loadNativeModule('fs');
-const text = fs.readFile('/etc/hosts');
-
-loadNativeModule('fs') === fs; // true — cached per runtime
-loadNativeModule('missing');   // throws ReferenceError
-```
-
-`loadNativeModule`:
-
-- Does **not** set `globalThis.fs` or any other global for the module.
-- Returns the same exports object on later calls for that runtime.
-- Throws if the name is unregistered or the bootstrap does not return an object.
 
 ## Workers
 
@@ -192,10 +224,13 @@ Register external modules on the parent before creating workers that need them.
 - Do not assume bootstrap source or `name` pointers outlive
   `qjsi_runtime_register_native_module`; QJSI copies both strings.
 - Destroy the runtime only after outstanding host work that touches it is done.
+- Call `qjsi_native_module_release` when finished with a high-level module
+  handle (the registration keeps its own reference until replaced or the
+  runtime is destroyed).
 
 ## When to use something else
 
 - **Timers / microtasks / Worker** — already installed from C; no module needed.
 - **ES `import`** — separate loader design; native modules are not ES modules.
-- **Process-wide plugins via `dlopen`** — not provided; register explicitly per
-  runtime with the C API above.
+- **Custom bootstrap** — only when the high-level export/on/emit/call surface is
+  not enough.

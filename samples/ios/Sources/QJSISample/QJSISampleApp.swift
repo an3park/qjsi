@@ -39,17 +39,18 @@ struct ContentView: View {
                     return
                 }
                 do {
-                    try runtime.installFunction("nativeLog", argumentCount: 1) {
-                        values in
+                    let sample = try runtime.createNativeModule("sample")
+                    try sample.export("log", argumentCount: 1) { values in
                         let message = try values.first?.string() ?? "undefined"
                         addLine(message: message)
                         return nil
                     }
                     let result = try runtime.evaluate("""
-                        Promise.resolve().then(() => nativeLog("promise ready"));
-                        setTimeout(() => nativeLog("timer ready"), 25);
+                        const { log } = loadNativeModule('sample');
+                        Promise.resolve().then(() => log("promise ready"));
+                        setTimeout(() => log("timer ready"), 25);
                         const worker = new Worker("worker.js");
-                        worker.onmessage = event => nativeLog("worker: " + event.data);
+                        worker.onmessage = event => log("worker: " + event.data);
                         worker.postMessage(21);
                         6 * 7
                         """)
