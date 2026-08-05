@@ -523,6 +523,31 @@ static void test_module_workers(qjsi_runtime_t *runtime) {
     signal_state_destroy(&state);
 }
 
+static void test_await_drains_worker_messages(qjsi_runtime_t *runtime) {
+    signal_state_t state;
+    signal_state_init(&state);
+    install_signal(runtime, &state);
+
+    /*
+     * Worker replies must be delivered during top-level await, not only after
+     * the module finishes. nativeSignal(null) would leave state.number at 0.
+     */
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "const worker = new Worker('./echo.js');\n"
+        "let answer = null;\n"
+        "worker.onmessage = e => { answer = e.data.answer; };\n"
+        "worker.postMessage({ value: 21 });\n"
+        "await new Promise(r => setTimeout(r, 100));\n"
+        "nativeSignal(answer);\n",
+        "await-worker.js",
+        true,
+        NULL));
+    CHECK(state.called);
+    CHECK(state.number == 42);
+    signal_state_destroy(&state);
+}
+
 typedef struct wrong_thread_state {
     qjsi_runtime_t *runtime;
     qjsi_status_t status;
@@ -709,6 +734,7 @@ int main(void) {
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     test_modules(runtime);
     test_module_workers(runtime);
+    test_await_drains_worker_messages(runtime);
     qjsi_runtime_destroy(runtime);
 
     for (int index = 0; index < 10; index++) {

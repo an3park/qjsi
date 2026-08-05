@@ -131,6 +131,9 @@ int qjsi_internal_set_import_meta(
     return 0;
 }
 
+static bool qjsi_runtime_run_one_turn(qjsi_runtime_t *runtime);
+static struct timespec qjsi_wait_deadline(int64_t monotonic_deadline);
+
 JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value) {
     for (;;) {
         JSPromiseStateEnum state = JS_PromiseState(runtime->context, value);
@@ -149,6 +152,19 @@ JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value) {
             return value;
         }
 
+        /*
+         * Drain posted tasks (Worker deliveries, settles, etc.) while blocked
+         * on a promise. Without this, top-level await only observes Worker
+         * messages after the module finishes.
+         */
+        pthread_mutex_lock(&runtime->mutex);
+        bool has_tasks = runtime->tasks_head != NULL;
+        pthread_mutex_unlock(&runtime->mutex);
+        if (has_tasks) {
+            qjsi_runtime_run_one_turn(runtime);
+            continue;
+        }
+
         qjsi_event_loop_fire_due(runtime);
         JSContext *job_context = NULL;
         int err = JS_ExecutePendingJob(runtime->js_runtime, &job_context);
@@ -160,16 +176,21 @@ JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value) {
             if (deadline >= 0 && deadline <= now) {
                 continue;
             }
-            if (deadline >= 0) {
-                struct timespec pause = {
-                    .tv_sec = (deadline - now) / 1000,
-                    .tv_nsec = ((deadline - now) % 1000) * 1000000L,
-                };
-                nanosleep(&pause, NULL);
-            } else {
-                struct timespec pause = {.tv_nsec = 1000 * 1000};
-                nanosleep(&pause, NULL);
+            pthread_mutex_lock(&runtime->mutex);
+            if (runtime->tasks_head != NULL) {
+                pthread_mutex_unlock(&runtime->mutex);
+                continue;
             }
+            if (deadline >= 0) {
+                struct timespec wait_until = qjsi_wait_deadline(deadline);
+                pthread_cond_timedwait(
+                    &runtime->condition, &runtime->mutex, &wait_until);
+            } else {
+                struct timespec wait_until = qjsi_wait_deadline(now + 1);
+                pthread_cond_timedwait(
+                    &runtime->condition, &runtime->mutex, &wait_until);
+            }
+            pthread_mutex_unlock(&runtime->mutex);
         }
     }
 }
@@ -649,12 +670,12 @@ void qjsi_internal_notify_wake(qjsi_runtime_t *runtime, int64_t delay_ms) {
     if (runtime == NULL) {
         return;
     }
-    if (runtime->config.threading_mode == QJSI_THREADING_DEDICATED) {
-        pthread_mutex_lock(&runtime->mutex);
-        pthread_cond_signal(&runtime->condition);
-        pthread_mutex_unlock(&runtime->mutex);
-    } else if (runtime->config.on_wake != NULL &&
-               !atomic_load_explicit(&runtime->stopping, memory_order_acquire)) {
+    pthread_mutex_lock(&runtime->mutex);
+    pthread_cond_signal(&runtime->condition);
+    pthread_mutex_unlock(&runtime->mutex);
+    if (runtime->config.threading_mode != QJSI_THREADING_DEDICATED &&
+        runtime->config.on_wake != NULL &&
+        !atomic_load_explicit(&runtime->stopping, memory_order_acquire)) {
         runtime->config.on_wake(runtime, delay_ms, runtime->config.user_data);
     }
 }
