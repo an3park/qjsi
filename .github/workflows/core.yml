@@ -58,7 +58,7 @@ jobs:
       - name: CLI smoke
         run: |
           ./build/cli/qjsi -v
-          ./build/cli/qjsi -e 'print(1+1)'
+          ./build/cli/qjsi -e 'console.log(1+1)'
           ./build/cli/qjsi samples/cli/main.js
 
   sanitizers:

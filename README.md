@@ -47,12 +47,12 @@ the `qjsi` CLI when `QJSI_BUILD_CLI` is on (the default for desktop UNIX hosts).
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel --target qjsi_cli
 ./build/cli/qjsi samples/cli/main.js
-./build/cli/qjsi -e 'print(1 + 1)'
+./build/cli/qjsi -e 'console.log(1 + 1)'
 ```
 
 The CLI evaluates the entry file as an ES module, resolves `import` and
-`new Worker("./file.js")` from the filesystem, and exposes a host `print`
-function. Use `--script` to force classic-script evaluation.
+`new Worker("./file.js")` from the filesystem, and provides the built-in
+`console` API. Use `--script` to force classic-script evaluation.
 
 ## iOS
 

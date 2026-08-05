@@ -173,32 +173,6 @@ static void cli_drain_wake(cli_state_t *state) {
     }
 }
 
-static qjsi_value_t *cli_print(
-    qjsi_runtime_t *runtime,
-    qjsi_value_t *this_value,
-    size_t argc,
-    qjsi_value_t *const *argv,
-    void *user_data) {
-    (void)runtime;
-    (void)this_value;
-    (void)user_data;
-    for (size_t index = 0; index < argc; index++) {
-        if (index > 0) {
-            fputc(' ', stdout);
-        }
-        char *text = NULL;
-        if (qjsi_to_string(argv[index], &text, NULL) != QJSI_OK || text == NULL) {
-            fputs("[unprintable]", stdout);
-            continue;
-        }
-        fputs(text, stdout);
-        qjsi_string_free(text);
-    }
-    fputc('\n', stdout);
-    fflush(stdout);
-    return NULL;
-}
-
 static void cli_on_exception(
     qjsi_runtime_t *runtime, const char *message, void *user_data) {
     (void)runtime;
@@ -207,18 +181,6 @@ static void cli_on_exception(
         stderr,
         "Unhandled exception: %s\n",
         message != NULL ? message : "(unknown)");
-}
-
-static int cli_install_print(qjsi_runtime_t *runtime) {
-    qjsi_value_t *print_fn = NULL;
-    qjsi_status_t status = qjsi_new_host_function(
-        runtime, "print", 1, cli_print, NULL, NULL, &print_fn);
-    if (status != QJSI_OK) {
-        return 1;
-    }
-    status = qjsi_set_global(runtime, "print", print_fn);
-    qjsi_value_release(print_fn);
-    return status == QJSI_OK ? 0 : 1;
 }
 
 static int64_t cli_monotonic_ms(void) {
@@ -377,16 +339,6 @@ int main(int argc, char **argv) {
             stderr,
             "runtime create failed: %s\n",
             qjsi_status_string(status));
-        free(owned_source);
-        free(state.base_dir);
-        close(state.wake_read);
-        close(state.wake_write);
-        return 1;
-    }
-
-    if (cli_install_print(state.runtime) != 0) {
-        fprintf(stderr, "failed to install print\n");
-        qjsi_runtime_destroy(state.runtime);
         free(owned_source);
         free(state.base_dir);
         close(state.wake_read);

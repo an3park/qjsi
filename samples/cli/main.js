@@ -5,11 +5,11 @@ console.log('local double', double(21));
 
 const worker = new Worker('./worker.js');
 worker.onmessage = (event) => {
-  print('worker answered', event.data.answer);
+  console.log('worker answered', event.data.answer);
   worker.terminate();
 };
 worker.onerror = (event) => {
-  print('worker error', event.message);
+  console.error('worker error', event.message);
   worker.terminate();
 };
 
