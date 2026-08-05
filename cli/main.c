@@ -30,7 +30,6 @@ static void usage(const char *argv0) {
         "\n"
         "Options:\n"
         "  -e <source>   Evaluate source as a module\n"
-        "  --script      Evaluate entry as a classic script\n"
         "  -h, --help    Show this help\n"
         "  -v, --version Show version\n",
         argv0,
@@ -235,7 +234,6 @@ static int cli_run_loop(cli_state_t *state) {
 int main(int argc, char **argv) {
     const char *eval_source = NULL;
     const char *script_path = NULL;
-    bool force_script = false;
 
     for (int index = 1; index < argc; index++) {
         const char *arg = argv[index];
@@ -246,10 +244,6 @@ int main(int argc, char **argv) {
         if (strcmp(arg, "-v") == 0 || strcmp(arg, "--version") == 0) {
             puts(qjsi_version_string());
             return 0;
-        }
-        if (strcmp(arg, "--script") == 0) {
-            force_script = true;
-            continue;
         }
         if (strcmp(arg, "-e") == 0) {
             if (index + 1 >= argc) {
@@ -346,11 +340,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (force_script) {
-        status = qjsi_eval(state.runtime, source, filename, NULL);
-    } else {
-        status = qjsi_eval_module(state.runtime, source, filename, true, NULL);
-    }
+    status = qjsi_eval_module(state.runtime, source, filename, true, NULL);
     free(owned_source);
     owned_source = NULL;
     if (status != QJSI_OK) {

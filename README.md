@@ -52,7 +52,7 @@ cmake --build build --parallel --target qjsi_cli
 
 The CLI evaluates the entry file as an ES module, resolves `import` and
 `new Worker("./file.js")` from the filesystem, and provides the built-in
-`console` API. Use `--script` to force classic-script evaluation.
+`console` API.
 
 ## iOS
 
