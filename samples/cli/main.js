@@ -1,4 +1,5 @@
-import console from 'qjsi:console/console.js';
+import { loadNativeModule } from '../../modules/native-module/native-module.js';
+import console from '../../modules/console/console.js';
 import { double } from './lib.js';
 import { sleep } from './sleep.js';
 

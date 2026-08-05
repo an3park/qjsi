@@ -1024,6 +1024,7 @@ int main(void) {
     };
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     CHECK(qjsi_runtime_is_js_thread(runtime));
+    CHECK_OK(qjsi_native_modules_install(runtime));
     CHECK_OK(qjsi_console_install(runtime));
     test_eval_and_values(runtime);
     test_host_function(runtime);
@@ -1040,6 +1041,7 @@ int main(void) {
     config.resolve_worker_script = NULL;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     CHECK(!qjsi_runtime_is_js_thread(runtime));
+    CHECK_OK(qjsi_native_modules_install(runtime));
     CHECK_OK(qjsi_console_install(runtime));
     test_eval_and_values(runtime);
     test_console(runtime);
@@ -1052,6 +1054,7 @@ int main(void) {
     config.threading_mode = QJSI_THREADING_CURRENT;
     config.resolve_worker_script = worker_script_resolver;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    CHECK_OK(qjsi_native_modules_install(runtime));
     CHECK_OK(qjsi_console_install(runtime));
     test_workers(runtime);
     test_native_modules_worker(runtime);
@@ -1060,6 +1063,7 @@ int main(void) {
 
     config.resolve_worker_script = async_worker_script_resolver;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    CHECK_OK(qjsi_native_modules_install(runtime));
     CHECK_OK(qjsi_console_install(runtime));
     test_async_workers(runtime);
     qjsi_runtime_destroy(runtime);
@@ -1067,6 +1071,7 @@ int main(void) {
     config.resolve_worker_script = NULL;
     config.load_module = test_module_loader;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    CHECK_OK(qjsi_native_modules_install(runtime));
     CHECK_OK(qjsi_console_install(runtime));
     test_modules(runtime);
     test_module_workers(runtime);

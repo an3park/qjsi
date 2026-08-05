@@ -131,32 +131,16 @@ static char *cli_load_module(
     /*
      * QuickJS normalizes ./ and ../ against the importer, often producing an
      * absolute path when the entry used realpath. Bare names are joined to the
-     * CLI base directory. qjsi:* bare names resolve under QJSI_MODULES_DIR.
+     * CLI base directory.
      */
     char *path = NULL;
-    if (strncmp(module_name, "qjsi:", 5) == 0) {
-        const char *rest = module_name + 5;
-#ifdef QJSI_MODULES_DIR
-        path = join_path(QJSI_MODULES_DIR, rest);
-#else
-        path = join_path(state->base_dir, rest);
-#endif
-    } else if (module_name[0] == '/' ||
+    if (module_name[0] == '/' ||
         strncmp(module_name, "./", 2) == 0 ||
         strncmp(module_name, "../", 3) == 0 ||
         strchr(module_name, '/') != NULL) {
         path = strdup(module_name);
     } else {
         path = join_path(state->base_dir, module_name);
-#ifdef QJSI_MODULES_DIR
-        if (path != NULL) {
-            char resolved[PATH_MAX];
-            if (realpath(path, resolved) == NULL) {
-                free(path);
-                path = join_path(QJSI_MODULES_DIR, module_name);
-            }
-        }
-#endif
     }
     if (path == NULL) {
         return NULL;
@@ -350,6 +334,20 @@ int main(int argc, char **argv) {
             stderr,
             "runtime create failed: %s\n",
             qjsi_status_string(status));
+        free(owned_source);
+        free(state.base_dir);
+        close(state.wake_read);
+        close(state.wake_write);
+        return 1;
+    }
+
+    status = qjsi_native_modules_install(state.runtime);
+    if (status != QJSI_OK) {
+        fprintf(
+            stderr,
+            "native modules install failed: %s\n",
+            qjsi_status_string(status));
+        qjsi_runtime_destroy(state.runtime);
         free(owned_source);
         free(state.base_dir);
         close(state.wake_read);

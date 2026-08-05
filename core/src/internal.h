@@ -66,6 +66,7 @@ struct qjsi_runtime {
     char *script_or_module_name;
     qjsi_runtime_config_t config;
     qjsi_native_module_entry_t *native_modules;
+    bool load_native_module_installed;
 };
 
 JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value);
@@ -111,7 +112,6 @@ qjsi_status_t qjsi_workers_install(qjsi_runtime_t *runtime);
 void qjsi_workers_shutdown(qjsi_runtime_t *runtime);
 void qjsi_workers_report_exception(qjsi_runtime_t *runtime, const char *message);
 
-qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime);
 void qjsi_native_modules_cleanup(qjsi_runtime_t *runtime);
 qjsi_status_t qjsi_native_modules_inherit(
     qjsi_runtime_t *child, const qjsi_runtime_t *parent);

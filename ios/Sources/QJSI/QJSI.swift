@@ -312,6 +312,16 @@ public final class QJSIRuntime {
                 message: String(cString: qjsi_status_string(status))
             )
         }
+        let installStatus = qjsi_native_modules_install(runtime)
+        guard installStatus == QJSI_OK else {
+            qjsi_runtime_destroy(runtime)
+            bridge.release()
+            bridgeContext = nil
+            throw QJSIError(
+                status: installStatus,
+                message: String(cString: qjsi_status_string(installStatus))
+            )
+        }
         handle = runtime
         bridge.takeUnretainedValue().runtime = self
     }

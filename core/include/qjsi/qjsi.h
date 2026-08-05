@@ -143,13 +143,14 @@ typedef struct qjsi_host_object_callbacks {
 typedef void (*qjsi_task_fn)(qjsi_runtime_t *runtime, void *user_data);
 
 /*
- * Native modules are C-only. Register per runtime with
- * qjsi_runtime_register_native_module (or qjsi_native_module_create). Activation
- * via loadNativeModule(name) / qjsi_runtime_load_native_module returns a cached
- * exports object filled by populate — the minimal privileged host API, not a JS
- * wrapper. Ergonomic wrappers belong in importable .js files. finalize runs on
- * runtime destroy for modules registered on that runtime (not for copies
- * inherited by Worker children).
+ * Native modules are C-only. Call qjsi_native_modules_install after create to
+ * expose globalThis.loadNativeModule (does not load .js). Register per runtime
+ * with qjsi_runtime_register_native_module (or qjsi_native_module_create).
+ * Activation via loadNativeModule(name) / qjsi_runtime_load_native_module
+ * returns a cached exports object filled by populate — the minimal privileged
+ * host API, not a JS wrapper. Ergonomic wrappers belong in importable .js
+ * files. finalize runs on runtime destroy for modules registered on that
+ * runtime (not for copies inherited by Worker children).
  */
 typedef qjsi_status_t (*qjsi_native_module_populate_fn)(
     qjsi_runtime_t *runtime,
@@ -244,6 +245,13 @@ QJSI_API qjsi_status_t qjsi_eval_module(
     const char *filename,
     bool is_main,
     qjsi_value_t **out_value);
+
+/*
+ * Installs globalThis.loadNativeModule. Call after qjsi_runtime_create before
+ * any JS that activates native modules. Does not load or evaluate .js files;
+ * wrappers are imported explicitly by user code. Idempotent.
+ */
+QJSI_API qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime);
 
 /*
  * Register or replace an external native module on this runtime. Replacing a

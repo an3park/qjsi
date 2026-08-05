@@ -105,7 +105,10 @@ deinitializers.
 ## Native modules
 
 QJSI installs some APIs directly from C when no JavaScript wrapper is needed
-(`setTimeout`, `queueMicrotask`, `Worker`, `loadNativeModule`).
+(`setTimeout`, `queueMicrotask`, `Worker`). `loadNativeModule` is opt-in:
+call `qjsi_native_modules_install` after create (CLI, iOS, and Android
+wrappers do this). That installs the global only; it does not load `.js`
+wrappers.
 
 Native modules are **C-only**: register a `qjsi_native_module_def_t` (or use
 `qjsi_native_module_create`), then activate with `loadNativeModule(name)` /
@@ -115,8 +118,9 @@ example `modules/console/console.js` and
 `modules/native-module/native-module.js`).
 
 Console is an optional in-tree plugin (`qjsi_console_install`), not built into
-core. Worker children inherit the parent's registration table but keep a
-separate exports cache. See [Creating native modules](native-modules.md).
+core. Worker children that inherit from a parent with `loadNativeModule`
+installed get the same install, inherit the parent's registration table, and
+keep a separate exports cache. See [Creating native modules](native-modules.md).
 
 ## Deferred capabilities
 

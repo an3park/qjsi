@@ -38,7 +38,7 @@ Raw `loadNativeModule('sample')` returns host slots plus `__addListener`,
 the ergonomic surface:
 
 ```js
-import { loadNativeModuleWrapped } from 'qjsi:native-module/native-module.js';
+import { loadNativeModuleWrapped } from '../../modules/native-module/native-module.js';
 
 const sample = loadNativeModuleWrapped('sample');
 sample.platform;
@@ -117,8 +117,10 @@ Activation can also be driven from C with `qjsi_runtime_load_native_module`.
 Console is an optional in-tree plugin (`modules/console/`), not part of libqjsi.
 
 ```c
+#include "qjsi/qjsi.h"
 #include "qjsi_console.h"
-qjsi_console_install(runtime);  /* registers only */
+qjsi_native_modules_install(runtime);  /* globalThis.loadNativeModule */
+qjsi_console_install(runtime);         /* registers only */
 ```
 
 Native half: `loadNativeModule('console')` → `{ write(fd, text) }`
@@ -127,20 +129,21 @@ Native half: `loadNativeModule('console')` → `{ write(fd, text) }`
 JS half — import when you want `log` / `warn` / `error`:
 
 ```js
-import console from 'qjsi:console/console.js';
+import console from '../../modules/console/console.js';
 console.log('hello');
 ```
 
-The CLI resolves `qjsi:*` under the QJSI modules directory and calls
-`qjsi_console_install` after runtime create.
+The CLI calls `qjsi_native_modules_install` and `qjsi_console_install` after
+runtime create. JS wrappers are loaded only through explicit ES imports.
 
 ## Workers
 
 Worker child runtimes:
 
-1. Inherit the parent’s native module registrations (names already present are
+1. If the parent installed `loadNativeModule`, the child gets the same install.
+2. Inherit the parent’s native module registrations (names already present are
    skipped).
-2. Keep a **separate** exports cache, so the first `loadNativeModule` in a
+3. Keep a **separate** exports cache, so the first `loadNativeModule` in a
    worker runs populate on that worker’s heap.
 
 Register modules on the parent before creating workers that need them. JS

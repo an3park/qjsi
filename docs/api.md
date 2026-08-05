@@ -149,12 +149,14 @@ through `load_module`.
 
 ## Native modules
 
-Native modules are C-only and optional. The CLI installs the console plugin via
-`qjsi_console_install`; other embedders do the same if they want
-`loadNativeModule('console')`. Prefer the high-level bidirectional API; see
-[Creating native modules](native-modules.md).
+Native modules are C-only and optional. Call `qjsi_native_modules_install`
+after create to install `globalThis.loadNativeModule` (does not load any `.js`).
+The CLI also installs the console plugin via `qjsi_console_install`; other
+embedders do the same if they want `loadNativeModule('console')`. Prefer the
+high-level bidirectional API; see [Creating native modules](native-modules.md).
 
 ```c
+qjsi_native_modules_install(runtime);
 qjsi_native_module_t *module = NULL;
 qjsi_native_module_create(runtime, "sample", &module);
 qjsi_native_module_export_function(module, "log", 1, log_fn, NULL, NULL);
@@ -162,8 +164,9 @@ qjsi_native_module_release(module);
 ```
 
 ```js
+import { loadNativeModule } from '../../modules/native-module/native-module.js';
 const { log } = loadNativeModule('sample'); // raw cached exports, not a global
-// For addListener / emit / export, import modules/native-module/native-module.js
+// For addListener / emit / export, use loadNativeModuleWrapped from the same file
 ```
 
 Low-level registration uses `qjsi_runtime_register_native_module` with a

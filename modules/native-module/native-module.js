@@ -1,3 +1,7 @@
+export function loadNativeModule(name) {
+  return globalThis.loadNativeModule(name);
+}
+
 export function wrapNativeModule(internals) {
   const exports = {};
   const reserved = {

@@ -1,3 +1,5 @@
+import { loadNativeModule } from '../native-module/native-module.js';
+
 const { write } = loadNativeModule('console');
 
 function stringify(value) {

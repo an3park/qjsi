@@ -165,7 +165,12 @@ static JSValue qjsi_load_native_module(
     return exports;
 }
 
-static qjsi_status_t qjsi_install_load_native_module(qjsi_runtime_t *runtime) {
+static qjsi_status_t qjsi_native_modules_install_task(
+    qjsi_runtime_t *runtime, void *opaque) {
+    (void)opaque;
+    if (runtime->load_native_module_installed) {
+        return QJSI_OK;
+    }
     JSValue global = JS_GetGlobalObject(runtime->context);
     JSValue function = JS_NewCFunction(
         runtime->context, qjsi_load_native_module, "loadNativeModule", 1);
@@ -181,11 +186,16 @@ static qjsi_status_t qjsi_install_load_native_module(qjsi_runtime_t *runtime) {
         qjsi_internal_capture_exception(runtime);
         return QJSI_ERROR_JS_EXCEPTION;
     }
+    runtime->load_native_module_installed = true;
     return QJSI_OK;
 }
 
-qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime) {
-    return qjsi_install_load_native_module(runtime);
+QJSI_API qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime) {
+    if (runtime == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    return qjsi_internal_dispatch(
+        runtime, qjsi_native_modules_install_task, NULL);
 }
 
 void qjsi_native_modules_cleanup(qjsi_runtime_t *runtime) {
