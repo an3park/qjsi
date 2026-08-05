@@ -1,8 +1,8 @@
-export function loadNativeModule(name) {
+function loadNativeModule(name) {
   return globalThis.loadNativeModule(name);
 }
 
-export function wrapNativeModule(internals) {
+function wrapNativeModule(internals) {
   const exports = {};
   const reserved = {
     export: true,
@@ -50,6 +50,8 @@ export function wrapNativeModule(internals) {
   return exports;
 }
 
-export function loadNativeModuleWrapped(name) {
+function loadNativeModuleWrapped(name) {
   return wrapNativeModule(loadNativeModule(name));
 }
+
+export { loadNativeModuleWrapped as loadNativeModule };

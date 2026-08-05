@@ -3,14 +3,15 @@ import { loadNativeModule } from '../native-module/native-module.js';
 const { write } = loadNativeModule('console');
 
 function stringify(value) {
-  if (typeof value === 'string') return value;
-  if (typeof value === 'undefined') return 'undefined';
-  if (value === null) return 'null';
-  try {
-    return String(value);
-  } catch (error) {
-    return '[unprintable]';
+  if (typeof value === 'object' && value !== null) {
+    return JSON.stringify(value, (key, value) => {
+      if (typeof value === 'function') {
+        return `[function ${value.name || 'anonymous'}]`;
+      }
+      return value;
+    });
   }
+  return String(value);
 }
 
 function writeArgs(fd, args) {
