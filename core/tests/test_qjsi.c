@@ -1,4 +1,5 @@
 #include "qjsi/qjsi.h"
+#include "qjsi_console.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -574,45 +575,104 @@ static void test_wrong_thread(qjsi_runtime_t *runtime) {
 
 static qjsi_status_t testmod_populate(
     qjsi_runtime_t *runtime,
-    qjsi_value_t *internals,
+    qjsi_value_t *exports,
     void *user_data) {
     (void)user_data;
     qjsi_value_t *answer = NULL;
     CHECK_OK(qjsi_new_number(runtime, 7, &answer));
-    CHECK_OK(qjsi_set_property(internals, "answer", answer));
+    CHECK_OK(qjsi_set_property(exports, "value", answer));
     qjsi_value_release(answer);
+    qjsi_value_t *tag = NULL;
+    CHECK_OK(qjsi_new_string(runtime, "testmod", &tag));
+    CHECK_OK(qjsi_set_property(exports, "tag", tag));
+    qjsi_value_release(tag);
     return QJSI_OK;
 }
 
+static const char wrap_native_module_js[] =
+    "function wrapNativeModule(internals) {\n"
+    "  var exports = {};\n"
+    "  var reserved = { export: true, emit: true, addListener: true, removeListener: true };\n"
+    "  for (var key in internals) {\n"
+    "    if (Object.prototype.hasOwnProperty.call(internals, key) && key.indexOf('__') !== 0) {\n"
+    "      exports[key] = internals[key];\n"
+    "    }\n"
+    "  }\n"
+    "  exports.addListener = function (event, fn) {\n"
+    "    if (typeof event !== 'string' || typeof fn !== 'function') {\n"
+    "      throw new TypeError('addListener(event, fn) requires a string and function');\n"
+    "    }\n"
+    "    internals.__addListener(event, fn);\n"
+    "  };\n"
+    "  exports.removeListener = function (event, fn) {\n"
+    "    if (typeof event !== 'string' || typeof fn !== 'function') {\n"
+    "      throw new TypeError('removeListener(event, fn) requires a string and function');\n"
+    "    }\n"
+    "    internals.__removeListener(event, fn);\n"
+    "  };\n"
+    "  exports.emit = function (event, payload) {\n"
+    "    if (typeof event !== 'string') {\n"
+    "      throw new TypeError('emit(event, payload) requires a string event');\n"
+    "    }\n"
+    "    internals.__emitToNative(event, payload);\n"
+    "  };\n"
+    "  exports.export = function (name, fn) {\n"
+    "    if (typeof name !== 'string' || typeof fn !== 'function') {\n"
+    "      throw new TypeError('export(name, fn) requires a string and function');\n"
+    "    }\n"
+    "    if (Object.prototype.hasOwnProperty.call(reserved, name) || name.indexOf('__') === 0) {\n"
+    "      throw new TypeError('reserved export name');\n"
+    "    }\n"
+    "    internals.__exportJs(name, fn);\n"
+    "  };\n"
+    "  return exports;\n"
+    "}\n";
+
 static void test_console(qjsi_runtime_t *runtime) {
-    qjsi_value_t *console = NULL;
-    CHECK_OK(qjsi_get_global(runtime, "console", &console));
-    CHECK(qjsi_value_type(console) == QJSI_TYPE_OBJECT);
-    qjsi_value_release(console);
+    qjsi_value_t *no_global = NULL;
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "typeof globalThis.console === 'undefined'",
+        "console-no-global.js",
+        &no_global));
+    bool missing = false;
+    CHECK_OK(qjsi_to_bool(no_global, &missing));
+    CHECK(missing);
+    qjsi_value_release(no_global);
 
     qjsi_value_t *shape = NULL;
     CHECK_OK(qjsi_eval(
         runtime,
-        "typeof console.log === 'function' &&"
-        " typeof console.error === 'function' &&"
-        " typeof __qjsi_internals === 'undefined'",
+        "const c = loadNativeModule('console');"
+        "typeof c.write === 'function' &&"
+        " c === loadNativeModule('console')",
         "console-shape.js",
         &shape));
     bool ok = false;
     CHECK_OK(qjsi_to_bool(shape, &ok));
     CHECK(ok);
     qjsi_value_release(shape);
+
+    qjsi_value_t *loaded = NULL;
+    CHECK_OK(qjsi_runtime_load_native_module(runtime, "console", &loaded));
+    CHECK(qjsi_value_type(loaded) == QJSI_TYPE_OBJECT);
+    qjsi_value_t *write = NULL;
+    CHECK_OK(qjsi_get_property(loaded, "write", &write));
+    CHECK(qjsi_value_type(write) == QJSI_TYPE_FUNCTION);
+    qjsi_value_release(write);
+    qjsi_value_release(loaded);
+
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "loadNativeModule('console').write(1, 'console-write-ok')",
+        "console-write.js",
+        NULL));
 }
 
 static void test_native_modules(qjsi_runtime_t *runtime) {
-    static const char bootstrap[] =
-        "(function (internals) {\n"
-        "  return { value: internals.answer, tag: 'testmod' };\n"
-        "})(__qjsi_internals);\n";
     qjsi_native_module_def_t def = {
         .name = "testmod",
-        .populate_internals = testmod_populate,
-        .bootstrap_js = bootstrap,
+        .populate = testmod_populate,
     };
     CHECK_OK(qjsi_runtime_register_native_module(runtime, &def));
 
@@ -664,14 +724,9 @@ static void test_native_modules(qjsi_runtime_t *runtime) {
 }
 
 static void test_native_modules_worker(qjsi_runtime_t *runtime) {
-    static const char bootstrap[] =
-        "(function (internals) {\n"
-        "  return { value: internals.answer };\n"
-        "})(__qjsi_internals);\n";
     qjsi_native_module_def_t def = {
         .name = "testmod",
-        .populate_internals = testmod_populate,
-        .bootstrap_js = bootstrap,
+        .populate = testmod_populate,
     };
     CHECK_OK(qjsi_runtime_register_native_module(runtime, &def));
 
@@ -805,9 +860,10 @@ static void test_native_module_bridge(qjsi_runtime_t *runtime, bool pump) {
         QJSI_ERROR_INVALID_ARGUMENT);
 
     qjsi_value_t *shape = NULL;
+    CHECK_OK(qjsi_eval(runtime, wrap_native_module_js, "wrap-helper.js", NULL));
     CHECK_OK(qjsi_eval(
         runtime,
-        "const sample = loadNativeModule('sample');"
+        "const sample = wrapNativeModule(loadNativeModule('sample'));"
         "globalThis.__sample = sample;"
         "sample.platform === 'test' &&"
         " typeof sample.log === 'function' &&"
@@ -968,6 +1024,7 @@ int main(void) {
     };
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     CHECK(qjsi_runtime_is_js_thread(runtime));
+    CHECK_OK(qjsi_console_install(runtime));
     test_eval_and_values(runtime);
     test_host_function(runtime);
     test_host_object(runtime);
@@ -983,6 +1040,7 @@ int main(void) {
     config.resolve_worker_script = NULL;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     CHECK(!qjsi_runtime_is_js_thread(runtime));
+    CHECK_OK(qjsi_console_install(runtime));
     test_eval_and_values(runtime);
     test_console(runtime);
     test_native_modules(runtime);
@@ -994,6 +1052,7 @@ int main(void) {
     config.threading_mode = QJSI_THREADING_CURRENT;
     config.resolve_worker_script = worker_script_resolver;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    CHECK_OK(qjsi_console_install(runtime));
     test_workers(runtime);
     test_native_modules_worker(runtime);
     test_native_module_bridge_worker(runtime);
@@ -1001,12 +1060,14 @@ int main(void) {
 
     config.resolve_worker_script = async_worker_script_resolver;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    CHECK_OK(qjsi_console_install(runtime));
     test_async_workers(runtime);
     qjsi_runtime_destroy(runtime);
 
     config.resolve_worker_script = NULL;
     config.load_module = test_module_loader;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    CHECK_OK(qjsi_console_install(runtime));
     test_modules(runtime);
     test_module_workers(runtime);
     test_await_drains_worker_messages(runtime);

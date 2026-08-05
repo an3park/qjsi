@@ -1,7 +1,8 @@
+import console from 'qjsi:console/console.js';
 import { double } from './lib.js';
-import { sleep } from './sleep.js'
+import { sleep } from './sleep.js';
 
-console.log('local double', double(21));
+console.log('local double', double(21), JSON.stringify({ foo: 'bar' }));
 
 const worker = new Worker('./worker.js');
 worker.onmessage = (event) => {
@@ -13,15 +14,15 @@ worker.onerror = (event) => {
   worker.terminate();
 };
 
-await sleep(1000)
+await sleep(1000);
 
-console.log('sending')
+console.log('sending');
 
 worker.postMessage({ value: 21 });
 
-await sleep(1000)
+await sleep(1000);
 
-console.log('final')
-await sleep(1000)
+console.log('final');
+await sleep(1000);
 
-console.log('final')
+console.log('final');

@@ -35,6 +35,10 @@ if(NOT symbols MATCHES "qjsi_runtime_register_native_module")
     message(FATAL_ERROR "QJSI native module symbols are missing from ${LIBRARY}")
 endif()
 
+if(NOT symbols MATCHES "qjsi_runtime_load_native_module")
+    message(FATAL_ERROR "QJSI load native module symbol is missing from ${LIBRARY}")
+endif()
+
 if(NOT symbols MATCHES "qjsi_native_module_create" OR
    NOT symbols MATCHES "qjsi_native_module_export_function" OR
    NOT symbols MATCHES "qjsi_native_module_export_async" OR

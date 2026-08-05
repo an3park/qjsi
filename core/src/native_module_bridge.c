@@ -3,52 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char qjsi_bridge_bootstrap[] =
-    "(function (internals) {\n"
-    "  var exports = {};\n"
-    "  var reserved = {\n"
-    "    export: true,\n"
-    "    emit: true,\n"
-    "    addListener: true,\n"
-    "    removeListener: true\n"
-    "  };\n"
-    "  for (var key in internals) {\n"
-    "    if (Object.prototype.hasOwnProperty.call(internals, key) &&\n"
-    "        key.indexOf('__') !== 0) {\n"
-    "      exports[key] = internals[key];\n"
-    "    }\n"
-    "  }\n"
-    "  exports.addListener = function (event, fn) {\n"
-    "    if (typeof event !== 'string' || typeof fn !== 'function') {\n"
-    "      throw new TypeError('addListener(event, fn) requires a string and function');\n"
-    "    }\n"
-    "    internals.__addListener(event, fn);\n"
-    "  };\n"
-    "  exports.removeListener = function (event, fn) {\n"
-    "    if (typeof event !== 'string' || typeof fn !== 'function') {\n"
-    "      throw new TypeError('removeListener(event, fn) requires a string and function');\n"
-    "    }\n"
-    "    internals.__removeListener(event, fn);\n"
-    "  };\n"
-    "  exports.emit = function (event, payload) {\n"
-    "    if (typeof event !== 'string') {\n"
-    "      throw new TypeError('emit(event, payload) requires a string event');\n"
-    "    }\n"
-    "    internals.__emitToNative(event, payload);\n"
-    "  };\n"
-    "  exports.export = function (name, fn) {\n"
-    "    if (typeof name !== 'string' || typeof fn !== 'function') {\n"
-    "      throw new TypeError('export(name, fn) requires a string and function');\n"
-    "    }\n"
-    "    if (Object.prototype.hasOwnProperty.call(reserved, name) ||\n"
-    "        name.indexOf('__') === 0) {\n"
-    "      throw new TypeError('reserved export name');\n"
-    "    }\n"
-    "    internals.__exportJs(name, fn);\n"
-    "  };\n"
-    "  return exports;\n"
-    "})(__qjsi_internals);\n";
-
 typedef enum qjsi_bridge_slot_kind {
     QJSI_BRIDGE_SLOT_VALUE = 0,
     QJSI_BRIDGE_SLOT_FUNCTION,
@@ -485,7 +439,7 @@ static qjsi_value_t *qjsi_bridge_export_js(
 
 static qjsi_status_t qjsi_bridge_attach_helper(
     qjsi_runtime_t *runtime,
-    qjsi_value_t *internals,
+    qjsi_value_t *exports,
     qjsi_native_module_t *module,
     const char *name,
     int32_t length,
@@ -508,14 +462,14 @@ static qjsi_status_t qjsi_bridge_attach_helper(
         free(data);
         return status;
     }
-    status = qjsi_set_property(internals, name, function);
+    status = qjsi_set_property(exports, name, function);
     qjsi_value_release(function);
     return status;
 }
 
 static qjsi_status_t qjsi_bridge_populate(
     qjsi_runtime_t *runtime,
-    qjsi_value_t *internals,
+    qjsi_value_t *exports,
     void *user_data) {
     qjsi_native_module_t *module = user_data;
     qjsi_bridge_live_t *live = NULL;
@@ -531,7 +485,7 @@ static qjsi_status_t qjsi_bridge_populate(
             if (status != QJSI_OK) {
                 return status;
             }
-            status = qjsi_set_property(internals, slot->name, value);
+            status = qjsi_set_property(exports, slot->name, value);
             qjsi_value_release(value);
             if (status != QJSI_OK) {
                 return status;
@@ -560,7 +514,7 @@ static qjsi_status_t qjsi_bridge_populate(
             free(data);
             return status;
         }
-        status = qjsi_set_property(internals, slot->name, function);
+        status = qjsi_set_property(exports, slot->name, function);
         qjsi_value_release(function);
         if (status != QJSI_OK) {
             return status;
@@ -568,13 +522,13 @@ static qjsi_status_t qjsi_bridge_populate(
     }
 
     status = qjsi_bridge_attach_helper(
-        runtime, internals, module, "__addListener", 2, qjsi_bridge_add_listener);
+        runtime, exports, module, "__addListener", 2, qjsi_bridge_add_listener);
     if (status != QJSI_OK) {
         return status;
     }
     status = qjsi_bridge_attach_helper(
         runtime,
-        internals,
+        exports,
         module,
         "__removeListener",
         2,
@@ -583,12 +537,12 @@ static qjsi_status_t qjsi_bridge_populate(
         return status;
     }
     status = qjsi_bridge_attach_helper(
-        runtime, internals, module, "__emitToNative", 2, qjsi_bridge_emit_to_native);
+        runtime, exports, module, "__emitToNative", 2, qjsi_bridge_emit_to_native);
     if (status != QJSI_OK) {
         return status;
     }
     return qjsi_bridge_attach_helper(
-        runtime, internals, module, "__exportJs", 2, qjsi_bridge_export_js);
+        runtime, exports, module, "__exportJs", 2, qjsi_bridge_export_js);
 }
 
 typedef struct qjsi_native_module_create_data {
@@ -617,8 +571,7 @@ static qjsi_status_t qjsi_native_module_create_task(
 
     qjsi_native_module_def_t def = {
         .name = module->name,
-        .populate_internals = qjsi_bridge_populate,
-        .bootstrap_js = qjsi_bridge_bootstrap,
+        .populate = qjsi_bridge_populate,
         .user_data = module,
         .finalize = qjsi_bridge_module_finalize,
     };
