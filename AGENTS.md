@@ -34,4 +34,4 @@ prefer those instead of re-deriving them.
 ### Quick reference (from README / CI)
 - Configure + build: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel`
 - Test: `ctest --test-dir build --output-on-failure`
-- Run: `./build/cli/qjsi samples/cli/main.js` or `./build/cli/qjsi -e 'console.log(1+1)'`
+- Run: `./build/cli/qjsi samples/cli/main.js` or `./build/cli/qjsi -e 'import c from "./modules/console/console.js"; c.log(1+1)'`

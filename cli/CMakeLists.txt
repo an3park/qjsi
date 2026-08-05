@@ -1,6 +1,6 @@
 add_executable(qjsi_cli main.c)
 set_target_properties(qjsi_cli PROPERTIES OUTPUT_NAME qjsi)
-target_link_libraries(qjsi_cli PRIVATE QJSI::qjsi Threads::Threads)
+target_link_libraries(qjsi_cli PRIVATE QJSI::qjsi QJSI::qjsi_console Threads::Threads)
 target_compile_features(qjsi_cli PRIVATE c_std_11)
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

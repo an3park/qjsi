@@ -478,6 +478,14 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeCreate(JNIEnv *env, jobject instance) {
         qjsi_throw(env, NULL, status);
         return 0;
     }
+    status = qjsi_native_modules_install(wrapper->runtime);
+    if (status != QJSI_OK) {
+        qjsi_runtime_destroy(wrapper->runtime);
+        (*env)->DeleteGlobalRef(env, wrapper->instance);
+        free(wrapper);
+        qjsi_throw(env, NULL, status);
+        return 0;
+    }
     return (jlong)(intptr_t)wrapper;
 }
 

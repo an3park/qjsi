@@ -1,4 +1,5 @@
 #include "qjsi/qjsi.h"
+#include "qjsi_console.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -333,6 +334,34 @@ int main(int argc, char **argv) {
             stderr,
             "runtime create failed: %s\n",
             qjsi_status_string(status));
+        free(owned_source);
+        free(state.base_dir);
+        close(state.wake_read);
+        close(state.wake_write);
+        return 1;
+    }
+
+    status = qjsi_native_modules_install(state.runtime);
+    if (status != QJSI_OK) {
+        fprintf(
+            stderr,
+            "native modules install failed: %s\n",
+            qjsi_status_string(status));
+        qjsi_runtime_destroy(state.runtime);
+        free(owned_source);
+        free(state.base_dir);
+        close(state.wake_read);
+        close(state.wake_write);
+        return 1;
+    }
+
+    status = qjsi_console_install(state.runtime);
+    if (status != QJSI_OK) {
+        fprintf(
+            stderr,
+            "console install failed: %s\n",
+            qjsi_status_string(status));
+        qjsi_runtime_destroy(state.runtime);
         free(owned_source);
         free(state.base_dir);
         close(state.wake_read);

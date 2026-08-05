@@ -105,27 +105,27 @@ deinitializers.
 ## Native modules
 
 QJSI installs some APIs directly from C when no JavaScript wrapper is needed
-(`setTimeout`, `queueMicrotask`, `Worker`). Installable features use a shared
-bootstrap protocol instead:
+(`setTimeout`, `queueMicrotask`, `Worker`). `loadNativeModule` is opt-in:
+call `qjsi_native_modules_install` after create (CLI, iOS, and Android
+wrappers do this). That installs the global only; it does not load `.js`
+wrappers.
 
-1. C builds a temporary `globalThis.__qjsi_internals` object with privileged
-   bindings.
-2. Embedded classic script runs an IIFE that receives those internals.
-3. C deletes `__qjsi_internals`.
+Native modules are **C-only**: register a `qjsi_native_module_def_t` (or use
+`qjsi_native_module_create`), then activate with `loadNativeModule(name)` /
+`qjsi_runtime_load_native_module`. Populate fills a cached exports object with
+the minimal host API. Ergonomic surfaces live in importable `.js` files (for
+example `modules/console/console.js` and
+`modules/native-module/native-module.js`).
 
-Internal modules such as `console` auto-install on every runtime (root and
-workers) and publish globals. External modules are registered per runtime with
-`qjsi_native_module_create` (recommended bidirectional API) or
-`qjsi_runtime_register_native_module` (custom bootstrap) and activated only
-when script calls `loadNativeModule(name)`, which returns a cached exports
-object and does not set globals. Worker children inherit the parent's
-registration table but keep a separate exports cache. See
-[Creating native modules](native-modules.md).
+Console is an optional in-tree plugin (`qjsi_console_install`), not built into
+core. Worker children that inherit from a parent with `loadNativeModule`
+installed get the same install, inherit the parent's registration table, and
+keep a separate exports cache. See [Creating native modules](native-modules.md).
 
 ## Deferred capabilities
 
 Version 0.1 does not expose networking or general filesystem primitives to
 JavaScript. ES module loading is available through the embedder `load_module`
 hook; external native modules can supply richer I/O later under embedder
-policy. `URL` and `fetch` are planned as future internal modules using the
-same `__qjsi_internals` bootstrap.
+policy. `URL` and `fetch` are planned as future plugins using the same
+native-module + optional `.js` wrapper pattern.

@@ -143,24 +143,23 @@ typedef struct qjsi_host_object_callbacks {
 typedef void (*qjsi_task_fn)(qjsi_runtime_t *runtime, void *user_data);
 
 /*
- * External native modules are registered per runtime and activated from JS with
- * loadNativeModule(name), which returns a cached exports object and does not
- * install globals. populate_internals fills a temporary __qjsi_internals object;
- * bootstrap_js is classic script whose completion value is the exports object,
- * typically:
- *   (function (internals) { return { ... }; })(__qjsi_internals);
- * finalize runs on runtime destroy for modules registered on that runtime
- * (not for copies inherited by Worker children).
+ * Native modules are C-only. Call qjsi_native_modules_install after create to
+ * expose globalThis.loadNativeModule (does not load .js). Register per runtime
+ * with qjsi_runtime_register_native_module (or qjsi_native_module_create).
+ * Activation via loadNativeModule(name) / qjsi_runtime_load_native_module
+ * returns a cached exports object filled by populate — the minimal privileged
+ * host API, not a JS wrapper. Ergonomic wrappers belong in importable .js
+ * files. finalize runs on runtime destroy for modules registered on that
+ * runtime (not for copies inherited by Worker children).
  */
 typedef qjsi_status_t (*qjsi_native_module_populate_fn)(
     qjsi_runtime_t *runtime,
-    qjsi_value_t *internals,
+    qjsi_value_t *exports,
     void *user_data);
 
 typedef struct qjsi_native_module_def {
     const char *name;
-    qjsi_native_module_populate_fn populate_internals;
-    const char *bootstrap_js;
+    qjsi_native_module_populate_fn populate; /* NULL → empty exports object */
     void *user_data;
     qjsi_host_object_finalize_fn finalize;
 } qjsi_native_module_def_t;
@@ -168,9 +167,10 @@ typedef struct qjsi_native_module_def {
 /*
  * High-level bidirectional native modules. create() registers name for
  * loadNativeModule. export_* / on must run before the first loadNativeModule
- * for that name. JS surface: export, emit, addListener, removeListener, plus
- * host exports. Async host exports become Promises; call_async unwraps JS
- * Promises.
+ * for that name. Raw exports: host slots plus __addListener, __removeListener,
+ * __emitToNative, __exportJs. Import modules/native-module/native-module.js for
+ * addListener / emit / export wrappers. Async host exports become Promises;
+ * call_async unwraps JS Promises.
  */
 typedef void (*qjsi_native_event_fn)(
     qjsi_runtime_t *runtime,
@@ -247,12 +247,28 @@ QJSI_API qjsi_status_t qjsi_eval_module(
     qjsi_value_t **out_value);
 
 /*
+ * Installs globalThis.loadNativeModule. Call after qjsi_runtime_create before
+ * any JS that activates native modules. Does not load or evaluate .js files;
+ * wrappers are imported explicitly by user code. Idempotent.
+ */
+QJSI_API qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime);
+
+/*
  * Register or replace an external native module on this runtime. Replacing a
  * name drops any cached loadNativeModule exports for that name.
  */
 QJSI_API qjsi_status_t qjsi_runtime_register_native_module(
     qjsi_runtime_t *runtime,
     const qjsi_native_module_def_t *def);
+
+/*
+ * Activate (or return cached) native module exports. out_exports may be NULL
+ * when only activation/caching is needed.
+ */
+QJSI_API qjsi_status_t qjsi_runtime_load_native_module(
+    qjsi_runtime_t *runtime,
+    const char *name,
+    qjsi_value_t **out_exports);
 
 QJSI_API qjsi_status_t qjsi_native_module_create(
     qjsi_runtime_t *runtime,

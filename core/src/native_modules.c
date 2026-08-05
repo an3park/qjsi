@@ -31,7 +31,6 @@ static void qjsi_native_module_entry_free(
         entry->finalize(entry->user_data);
     }
     free(entry->name);
-    free(entry->bootstrap_js);
     free(entry);
 }
 
@@ -63,14 +62,11 @@ static qjsi_status_t qjsi_native_module_entry_copy(
         return QJSI_ERROR_OUT_OF_MEMORY;
     }
     entry->name = strdup(source->name);
-    entry->bootstrap_js = strdup(source->bootstrap_js);
-    if (entry->name == NULL || entry->bootstrap_js == NULL) {
-        free(entry->name);
-        free(entry->bootstrap_js);
+    if (entry->name == NULL) {
         free(entry);
         return QJSI_ERROR_OUT_OF_MEMORY;
     }
-    entry->populate_internals = source->populate_internals;
+    entry->populate = source->populate;
     entry->user_data = source->user_data;
     entry->finalize = source->finalize;
     entry->owns_finalize = false;
@@ -78,58 +74,50 @@ static qjsi_status_t qjsi_native_module_entry_copy(
     return QJSI_OK;
 }
 
-qjsi_status_t qjsi_native_module_run_bootstrap(
+static qjsi_status_t qjsi_native_module_activate(
     qjsi_runtime_t *runtime,
-    JSValue internals,
-    const char *filename,
-    const char *bootstrap_js,
-    JSValue *out_result) {
-    if (runtime == NULL || runtime->context == NULL) {
-        return QJSI_ERROR_INVALID_ARGUMENT;
-    }
-    if (bootstrap_js == NULL) {
-        JS_FreeValue(runtime->context, internals);
+    qjsi_native_module_entry_t *entry,
+    JSValue *out_exports) {
+    if (runtime == NULL || runtime->context == NULL || entry == NULL) {
         return QJSI_ERROR_INVALID_ARGUMENT;
     }
 
     JSContext *context = runtime->context;
-    JSValue global = JS_GetGlobalObject(context);
-    if (JS_IsException(global)) {
-        JS_FreeValue(context, internals);
+    if (entry->has_exports) {
+        if (out_exports != NULL) {
+            *out_exports = JS_DupValue(context, entry->exports);
+        }
+        return QJSI_OK;
+    }
+
+    JSValue exports = JS_NewObject(context);
+    if (JS_IsException(exports)) {
         qjsi_internal_capture_exception(runtime);
         return QJSI_ERROR_JS_EXCEPTION;
     }
 
-    if (JS_SetPropertyStr(
-            context, global, "__qjsi_internals", JS_DupValue(context, internals)) <
-        0) {
-        JS_FreeValue(context, internals);
-        JS_FreeValue(context, global);
-        qjsi_internal_capture_exception(runtime);
-        return QJSI_ERROR_JS_EXCEPTION;
+    if (entry->populate != NULL) {
+        qjsi_value_t *wrapped =
+            qjsi_internal_wrap(runtime, JS_DupValue(context, exports));
+        if (wrapped == NULL) {
+            JS_FreeValue(context, exports);
+            return QJSI_ERROR_OUT_OF_MEMORY;
+        }
+        qjsi_status_t status =
+            entry->populate(runtime, wrapped, entry->user_data);
+        qjsi_value_release(wrapped);
+        if (status != QJSI_OK) {
+            JS_FreeValue(context, exports);
+            return status;
+        }
     }
-    JS_FreeValue(context, internals);
 
-    JSValue result = JS_Eval(
-        context,
-        bootstrap_js,
-        strlen(bootstrap_js),
-        filename == NULL ? "<qjsi:module>" : filename,
-        JS_EVAL_TYPE_GLOBAL);
-
-    JSAtom atom = JS_NewAtom(context, "__qjsi_internals");
-    JS_DeleteProperty(context, global, atom, 0);
-    JS_FreeAtom(context, atom);
-    JS_FreeValue(context, global);
-
-    if (JS_IsException(result)) {
-        qjsi_internal_capture_exception(runtime);
-        return QJSI_ERROR_JS_EXCEPTION;
-    }
-    if (out_result != NULL) {
-        *out_result = result;
+    entry->exports = JS_DupValue(context, exports);
+    entry->has_exports = true;
+    if (out_exports != NULL) {
+        *out_exports = exports;
     } else {
-        JS_FreeValue(context, result);
+        JS_FreeValue(context, exports);
     }
     return QJSI_OK;
 }
@@ -162,62 +150,27 @@ static JSValue qjsi_load_native_module(
     }
     JS_FreeCString(context, name);
 
-    if (entry->has_exports) {
-        return JS_DupValue(context, entry->exports);
-    }
-
-    JSValue internals = JS_NewObject(context);
-    if (JS_IsException(internals)) {
-        return JS_EXCEPTION;
-    }
-
-    if (entry->populate_internals != NULL) {
-        qjsi_value_t *wrapped = qjsi_internal_wrap(
-            runtime, JS_DupValue(context, internals));
-        if (wrapped == NULL) {
-            JS_FreeValue(context, internals);
+    JSValue exports = JS_UNDEFINED;
+    qjsi_status_t status = qjsi_native_module_activate(runtime, entry, &exports);
+    if (status != QJSI_OK) {
+        if (status == QJSI_ERROR_OUT_OF_MEMORY) {
             return JS_ThrowOutOfMemory(context);
         }
-        qjsi_status_t status = entry->populate_internals(
-            runtime, wrapped, entry->user_data);
-        qjsi_value_release(wrapped);
-        if (status != QJSI_OK) {
-            JS_FreeValue(context, internals);
-            if (status == QJSI_ERROR_OUT_OF_MEMORY) {
-                return JS_ThrowOutOfMemory(context);
-            }
-            if (!JS_HasException(context)) {
-                return JS_ThrowInternalError(
-                    context, "failed to populate native module internals");
-            }
-            return JS_EXCEPTION;
+        if (!JS_HasException(context)) {
+            return JS_ThrowInternalError(
+                context, "failed to activate native module");
         }
-    }
-
-    char filename[128];
-    snprintf(
-        filename,
-        sizeof(filename),
-        "<qjsi:native:%s>",
-        entry->name);
-    JSValue exports = JS_UNDEFINED;
-    qjsi_status_t status = qjsi_native_module_run_bootstrap(
-        runtime, internals, filename, entry->bootstrap_js, &exports);
-    if (status != QJSI_OK) {
         return JS_EXCEPTION;
     }
-    if (!JS_IsObject(exports)) {
-        JS_FreeValue(context, exports);
-        return JS_ThrowTypeError(
-            context, "native module bootstrap must return an object");
-    }
-
-    entry->exports = JS_DupValue(context, exports);
-    entry->has_exports = true;
     return exports;
 }
 
-static qjsi_status_t qjsi_install_load_native_module(qjsi_runtime_t *runtime) {
+static qjsi_status_t qjsi_native_modules_install_task(
+    qjsi_runtime_t *runtime, void *opaque) {
+    (void)opaque;
+    if (runtime->load_native_module_installed) {
+        return QJSI_OK;
+    }
     JSValue global = JS_GetGlobalObject(runtime->context);
     JSValue function = JS_NewCFunction(
         runtime->context, qjsi_load_native_module, "loadNativeModule", 1);
@@ -233,15 +186,16 @@ static qjsi_status_t qjsi_install_load_native_module(qjsi_runtime_t *runtime) {
         qjsi_internal_capture_exception(runtime);
         return QJSI_ERROR_JS_EXCEPTION;
     }
+    runtime->load_native_module_installed = true;
     return QJSI_OK;
 }
 
-qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime) {
-    qjsi_status_t status = qjsi_install_load_native_module(runtime);
-    if (status != QJSI_OK) {
-        return status;
+QJSI_API qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime) {
+    if (runtime == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
     }
-    return qjsi_console_install(runtime);
+    return qjsi_internal_dispatch(
+        runtime, qjsi_native_modules_install_task, NULL);
 }
 
 void qjsi_native_modules_cleanup(qjsi_runtime_t *runtime) {
@@ -287,12 +241,12 @@ static qjsi_status_t qjsi_register_native_module_task(
     qjsi_runtime_t *runtime, void *opaque) {
     qjsi_register_native_module_data_t *data = opaque;
     const qjsi_native_module_def_t *def = data->def;
-    if (def == NULL || def->name == NULL || def->name[0] == '\0' ||
-        def->bootstrap_js == NULL) {
+    if (def == NULL || def->name == NULL || def->name[0] == '\0') {
         return QJSI_ERROR_INVALID_ARGUMENT;
     }
 
-    qjsi_native_module_entry_t *existing = qjsi_native_module_find(runtime, def->name);
+    qjsi_native_module_entry_t *existing =
+        qjsi_native_module_find(runtime, def->name);
     if (existing != NULL) {
         qjsi_native_module_entry_t **link = &runtime->native_modules;
         while (*link != NULL && *link != existing) {
@@ -309,14 +263,11 @@ static qjsi_status_t qjsi_register_native_module_task(
         return QJSI_ERROR_OUT_OF_MEMORY;
     }
     entry->name = strdup(def->name);
-    entry->bootstrap_js = strdup(def->bootstrap_js);
-    if (entry->name == NULL || entry->bootstrap_js == NULL) {
-        free(entry->name);
-        free(entry->bootstrap_js);
+    if (entry->name == NULL) {
         free(entry);
         return QJSI_ERROR_OUT_OF_MEMORY;
     }
-    entry->populate_internals = def->populate_internals;
+    entry->populate = def->populate;
     entry->user_data = def->user_data;
     entry->finalize = def->finalize;
     entry->owns_finalize = true;
@@ -334,4 +285,54 @@ qjsi_status_t qjsi_runtime_register_native_module(
     qjsi_register_native_module_data_t data = {.def = def};
     return qjsi_internal_dispatch(
         runtime, qjsi_register_native_module_task, &data);
+}
+
+typedef struct qjsi_load_native_module_data {
+    const char *name;
+    qjsi_value_t **out_exports;
+} qjsi_load_native_module_data_t;
+
+static qjsi_status_t qjsi_runtime_load_native_module_task(
+    qjsi_runtime_t *runtime, void *opaque) {
+    qjsi_load_native_module_data_t *data = opaque;
+    if (data->name == NULL || data->name[0] == '\0') {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    qjsi_native_module_entry_t *entry =
+        qjsi_native_module_find(runtime, data->name);
+    if (entry == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    JSValue exports = JS_UNDEFINED;
+    qjsi_status_t status = qjsi_native_module_activate(runtime, entry, &exports);
+    if (status != QJSI_OK) {
+        return status;
+    }
+    if (data->out_exports == NULL) {
+        JS_FreeValue(runtime->context, exports);
+        return QJSI_OK;
+    }
+    *data->out_exports = qjsi_internal_wrap(runtime, exports);
+    if (*data->out_exports == NULL) {
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    return QJSI_OK;
+}
+
+qjsi_status_t qjsi_runtime_load_native_module(
+    qjsi_runtime_t *runtime,
+    const char *name,
+    qjsi_value_t **out_exports) {
+    if (runtime == NULL || name == NULL) {
+        return QJSI_ERROR_INVALID_ARGUMENT;
+    }
+    if (out_exports != NULL) {
+        *out_exports = NULL;
+    }
+    qjsi_load_native_module_data_t data = {
+        .name = name,
+        .out_exports = out_exports,
+    };
+    return qjsi_internal_dispatch(
+        runtime, qjsi_runtime_load_native_module_task, &data);
 }

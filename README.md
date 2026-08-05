@@ -15,7 +15,9 @@ Native or C++.
 - Reference-counted values, host functions, and host objects
 - Promises, `queueMicrotask`, `setTimeout`, and `setInterval`
 - Linux/macOS `qjsi` CLI with filesystem module and worker loading
-- Auto-installed `console`, plus embedder native modules via `loadNativeModule`
+- Optional console plugin (`qjsi_console_install`) + embedder native modules via
+  `qjsi_native_modules_install` / `loadNativeModule`; JS wrappers in importable
+  `.js` files
 - iOS 13+ XCFramework with a Swift wrapper
 - Android API 24+ AAR with a Kotlin/JNI wrapper
 - `arm64` iOS devices, `arm64`/`x86_64` simulators, and Android
@@ -47,12 +49,13 @@ the `qjsi` CLI when `QJSI_BUILD_CLI` is on (the default for desktop UNIX hosts).
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel --target qjsi_cli
 ./build/cli/qjsi samples/cli/main.js
-./build/cli/qjsi -e 'console.log(1 + 1)'
+./build/cli/qjsi -e 'import c from "./modules/console/console.js"; c.log(1 + 1)'
 ```
 
 The CLI evaluates the entry file as an ES module, resolves `import` and
-`new Worker("./file.js")` from the filesystem, and provides the built-in
-`console` API.
+`new Worker("./file.js")` from the filesystem, installs `loadNativeModule` and
+the console plugin, and does not evaluate any `.js` wrappers from C — import
+them explicitly.
 
 ## iOS
 

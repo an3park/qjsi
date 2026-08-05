@@ -102,10 +102,10 @@ static qjsi_value_t *native_answer(
 ```
 
 Create it with `qjsi_new_host_function`. For embedder-facing APIs, expose host
-functions through [native modules](native-modules.md) (`qjsi_native_module_export_function`
-or a custom module bootstrap with `qjsi_set_property` on `__qjsi_internals`).
-Do not install ad-hoc globals for app features. The optional finalizer owns
-cleanup of `user_data`.
+functions through [native modules](native-modules.md)
+(`qjsi_native_module_export_function` or `populate` + `qjsi_set_property` on the
+exports object). Do not install ad-hoc globals for app features. The optional
+finalizer owns cleanup of `user_data`.
 
 Host-object `get` callbacks follow the same return-ownership rule. Their `set`
 callbacks receive a borrowed value and report whether the assignment was
@@ -149,11 +149,14 @@ through `load_module`.
 
 ## Native modules
 
-`console` is always installed. Embedders add optional APIs (filesystem, device
-bridges, and so on) as external native modules. Prefer the high-level
-bidirectional API; see [Creating native modules](native-modules.md).
+Native modules are C-only and optional. Call `qjsi_native_modules_install`
+after create to install `globalThis.loadNativeModule` (does not load any `.js`).
+The CLI also installs the console plugin via `qjsi_console_install`; other
+embedders do the same if they want `loadNativeModule('console')`. Prefer the
+high-level bidirectional API; see [Creating native modules](native-modules.md).
 
 ```c
+qjsi_native_modules_install(runtime);
 qjsi_native_module_t *module = NULL;
 qjsi_native_module_create(runtime, "sample", &module);
 qjsi_native_module_export_function(module, "log", 1, log_fn, NULL, NULL);
@@ -161,10 +164,13 @@ qjsi_native_module_release(module);
 ```
 
 ```js
-const { log } = loadNativeModule('sample'); // cached exports object, not a global
+import { loadNativeModule } from '../../modules/native-module/native-module.js';
+const { log } = loadNativeModule('sample'); // raw cached exports, not a global
+// For addListener / emit / export, use loadNativeModuleWrapped from the same file
 ```
 
-Custom bootstraps remain available via `qjsi_runtime_register_native_module`.
+Low-level registration uses `qjsi_runtime_register_native_module` with a
+`populate` callback. Activate from C with `qjsi_runtime_load_native_module`.
 
 ## Lifecycle rules
 

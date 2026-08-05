@@ -321,9 +321,6 @@ static qjsi_status_t qjsi_runtime_initialize(qjsi_runtime_t *runtime) {
     if (status == QJSI_OK) {
         status = qjsi_workers_install(runtime);
     }
-    if (status == QJSI_OK) {
-        status = qjsi_native_modules_install(runtime);
-    }
     return status;
 }
 
@@ -662,7 +659,9 @@ void qjsi_internal_request_stop(qjsi_runtime_t *runtime) {
 }
 
 bool qjsi_runtime_is_js_thread(qjsi_runtime_t *runtime) {
-    return runtime != NULL && runtime->ready &&
+    /* Match the runtime thread even during initialize (ready is still false)
+     * so install-time registration and host APIs can dispatch inline. */
+    return runtime != NULL &&
         pthread_equal(pthread_self(), runtime->thread) != 0;
 }
 

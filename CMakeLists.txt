@@ -30,7 +30,6 @@ find_package(Threads REQUIRED)
 
 add_library(qjsi STATIC
     core/src/event_loop.c
-    core/src/modules/console.c
     core/src/native_module_bridge.c
     core/src/native_modules.c
     core/src/runtime.c
@@ -52,17 +51,32 @@ set_target_properties(qjsi PROPERTIES
     PUBLIC_HEADER core/include/qjsi/qjsi.h
 )
 
+add_library(qjsi_console STATIC
+    modules/console/qjsi_console.c
+)
+add_library(QJSI::qjsi_console ALIAS qjsi_console)
+target_include_directories(qjsi_console
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/modules/console>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_link_libraries(qjsi_console PUBLIC QJSI::qjsi)
+target_compile_features(qjsi_console PRIVATE c_std_11)
+
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(qjsi PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(qjsi_console PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
 
 if(QJSI_ENABLE_ASAN)
     target_compile_options(qjsi PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+    target_compile_options(qjsi_console PRIVATE -fsanitize=address -fno-omit-frame-pointer)
     target_link_options(qjsi PUBLIC -fsanitize=address)
 endif()
 
 if(QJSI_ENABLE_UBSAN)
     target_compile_options(qjsi PRIVATE -fsanitize=undefined -fno-omit-frame-pointer)
+    target_compile_options(qjsi_console PRIVATE -fsanitize=undefined -fno-omit-frame-pointer)
     target_link_options(qjsi PUBLIC -fsanitize=undefined)
 endif()
 
@@ -74,7 +88,15 @@ if(QJSI_BUILD_CLI)
     add_subdirectory(cli)
 endif()
 
-install(TARGETS qjsi
+install(TARGETS qjsi qjsi_console
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/qjsi
+)
+install(FILES modules/console/qjsi_console.h
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+)
+install(FILES
+    modules/console/console.js
+    modules/native-module/native-module.js
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/qjsi/modules
 )

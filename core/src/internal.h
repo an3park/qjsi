@@ -28,8 +28,7 @@ typedef struct qjsi_native_module_entry qjsi_native_module_entry_t;
 
 struct qjsi_native_module_entry {
     char *name;
-    qjsi_native_module_populate_fn populate_internals;
-    char *bootstrap_js;
+    qjsi_native_module_populate_fn populate;
     void *user_data;
     qjsi_host_object_finalize_fn finalize;
     bool owns_finalize;
@@ -67,6 +66,7 @@ struct qjsi_runtime {
     char *script_or_module_name;
     qjsi_runtime_config_t config;
     qjsi_native_module_entry_t *native_modules;
+    bool load_native_module_installed;
 };
 
 JSValue qjsi_internal_await(qjsi_runtime_t *runtime, JSValue value);
@@ -112,18 +112,10 @@ qjsi_status_t qjsi_workers_install(qjsi_runtime_t *runtime);
 void qjsi_workers_shutdown(qjsi_runtime_t *runtime);
 void qjsi_workers_report_exception(qjsi_runtime_t *runtime, const char *message);
 
-qjsi_status_t qjsi_native_modules_install(qjsi_runtime_t *runtime);
 void qjsi_native_modules_cleanup(qjsi_runtime_t *runtime);
 qjsi_status_t qjsi_native_modules_inherit(
     qjsi_runtime_t *child, const qjsi_runtime_t *parent);
-qjsi_status_t qjsi_native_module_run_bootstrap(
-    qjsi_runtime_t *runtime,
-    JSValue internals,
-    const char *filename,
-    const char *bootstrap_js,
-    JSValue *out_result);
 qjsi_native_module_entry_t *qjsi_native_module_find_entry(
     qjsi_runtime_t *runtime, const char *name);
-qjsi_status_t qjsi_console_install(qjsi_runtime_t *runtime);
 
 #endif
