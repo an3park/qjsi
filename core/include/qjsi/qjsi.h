@@ -83,6 +83,18 @@ typedef void (*qjsi_worker_script_resolver_fn)(
     qjsi_worker_script_request_t *request,
     void *user_data);
 
+/*
+ * Loads an ES module by normalized name. Return malloc'd UTF-8 source that
+ * QJSI frees after compile, or NULL on failure. Set *out_length to the byte
+ * length, or 0 to use strlen. The callback may run while resolving static or
+ * dynamic import() and while starting module workers.
+ */
+typedef char *(*qjsi_module_loader_fn)(
+    qjsi_runtime_t *runtime,
+    const char *module_name,
+    size_t *out_length,
+    void *user_data);
+
 typedef struct qjsi_runtime_config {
     size_t memory_limit_bytes;
     size_t max_stack_bytes;
@@ -90,6 +102,7 @@ typedef struct qjsi_runtime_config {
     qjsi_threading_mode_t threading_mode;
     qjsi_wake_fn on_wake;
     qjsi_worker_script_resolver_fn resolve_worker_script;
+    qjsi_module_loader_fn load_module;
     uint32_t max_workers;
     void *user_data;
 } qjsi_runtime_config_t;
@@ -161,6 +174,11 @@ QJSI_API bool qjsi_runtime_is_js_thread(qjsi_runtime_t *runtime);
 QJSI_API qjsi_status_t qjsi_runtime_pump(qjsi_runtime_t *runtime);
 /* Returns an absolute monotonic deadline in milliseconds, or -1. */
 QJSI_API int64_t qjsi_runtime_next_deadline(qjsi_runtime_t *runtime);
+/*
+ * True while timers, promise jobs, queued native tasks, or child Workers may
+ * still produce work. Embedders can pump until this returns false.
+ */
+QJSI_API bool qjsi_runtime_has_pending_work(qjsi_runtime_t *runtime);
 QJSI_API qjsi_status_t qjsi_runtime_post(
     qjsi_runtime_t *runtime,
     qjsi_task_fn task,
@@ -183,6 +201,18 @@ QJSI_API qjsi_status_t qjsi_eval(
     qjsi_runtime_t *runtime,
     const char *source,
     const char *filename,
+    qjsi_value_t **out_value);
+
+/*
+ * Compiles and evaluates `source` as an ES module named `filename`. Requires
+ * config.load_module for any import dependencies. Top-level await is drained
+ * before returning. `is_main` sets import.meta.main.
+ */
+QJSI_API qjsi_status_t qjsi_eval_module(
+    qjsi_runtime_t *runtime,
+    const char *source,
+    const char *filename,
+    bool is_main,
     qjsi_value_t **out_value);
 
 /*

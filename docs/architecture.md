@@ -2,12 +2,14 @@
 
 ## Layers
 
-QJSI has three layers:
+QJSI has four layers:
 
 1. `core` owns QuickJS-NG and exposes only `qjsi_*` C symbols.
-2. The iOS distribution combines the QJSI and QuickJS static archives into an
+2. The Linux/macOS CLI (`cli/`) links the core, reads modules from disk, and
+   pumps the current-thread event loop.
+3. The iOS distribution combines the QJSI and QuickJS static archives into an
    XCFramework. `CQJSI` exposes the C module and `QJSI` is its Swift wrapper.
-3. The Android distribution links the core into `libqjsi_jni.so` and packages
+4. The Android distribution links the core into `libqjsi_jni.so` and packages
    Kotlin classes and the two supported native ABIs in an AAR.
 
 QuickJS headers and values never appear in the public ABI.
@@ -27,7 +29,8 @@ also not race another API call.
 
 The Android and Swift wrappers require root runtimes to be created, used, and
 closed on their UI thread. Host callbacks therefore run on that thread. Worker
-host callbacks run on their worker's dedicated thread.
+host callbacks run on their worker's dedicated thread. The CLI uses
+current-thread mode with a self-pipe wake hook.
 
 ## Event loop
 
@@ -49,12 +52,26 @@ The ordering for one turn is:
 `setInterval(..., 0)` is clamped to one millisecond to prevent a permanent busy
 loop.
 
+## Modules
+
+When `load_module` is configured, QJSI installs a QuickJS module loader. Static
+`import`, dynamic `import()`, and `qjsi_eval_module` all resolve through that
+callback. Relative specifiers are normalized by QuickJS against the importing
+module path. The loader sets `import.meta.url` and `import.meta.main`. QJSI does
+not link `quickjs-libc`; filesystem or network policy stays with the embedder
+(the CLI reads files; mobile apps typically map names to bundled source).
+
 ## Workers
 
 Each `Worker` owns a separate dedicated-thread QJSI runtime and QuickJS heap.
-`new Worker("name.js")` returns immediately and asks the embedder's script
-resolver for classic-script source. The resolver may complete later from any
-thread; failures are delivered through `Worker.onerror`. Messages cross runtime
+`new Worker("name.js")` returns immediately.
+
+- With `load_module`, the specifier loads as an ES module so the worker can
+  `import` dependencies.
+- Otherwise `resolve_worker_script` supplies classic-script source and may
+  complete later from any thread.
+
+Failures are delivered through `Worker.onerror`. Messages cross runtime
 boundaries as serialized data and are delivered as event-loop tasks; QuickJS
 values are never shared. Parent-to-worker messages posted before the script
 resolves are queued until the worker starts.
@@ -105,7 +122,8 @@ separate exports cache. See [Creating native modules](native-modules.md).
 
 ## Deferred capabilities
 
-Version 0.1 does not install an ES module loader and does not expose networking
-or filesystem primitives. External native modules can supply those later under
-embedder policy. `URL` and `fetch` are planned as future internal modules using
-the same `__qjsi_internals` bootstrap.
+Version 0.1 does not expose networking or general filesystem primitives to
+JavaScript. ES module loading is available through the embedder `load_module`
+hook; external native modules can supply richer I/O later under embedder
+policy. `URL` and `fetch` are planned as future internal modules using the
+same `__qjsi_internals` bootstrap.

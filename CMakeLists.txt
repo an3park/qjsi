@@ -8,6 +8,12 @@ include(GNUInstallDirs)
 option(QJSI_BUILD_TESTS "Build QJSI tests" ${BUILD_TESTING})
 option(QJSI_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(QJSI_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+   AND NOT ANDROID)
+    option(QJSI_BUILD_CLI "Build the qjsi command-line tool" ON)
+else()
+    option(QJSI_BUILD_CLI "Build the qjsi command-line tool" OFF)
+endif()
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -61,6 +67,10 @@ endif()
 
 if(QJSI_BUILD_TESTS)
     add_subdirectory(core/tests)
+endif()
+
+if(QJSI_BUILD_CLI)
+    add_subdirectory(cli)
 endif()
 
 install(TARGETS qjsi

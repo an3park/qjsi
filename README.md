@@ -1,6 +1,7 @@
 # QJSI
 
-QJSI is a small, standalone JavaScript runtime for iOS and Android. It embeds
+QJSI is a small, standalone JavaScript runtime for iOS, Android, Linux, and
+macOS. It embeds
 [QuickJS-NG 0.15.1](https://github.com/quickjs-ng/quickjs/releases/tag/v0.15.1)
 behind a stable C API inspired by React Native JSI, without depending on React
 Native or C++.
@@ -9,20 +10,20 @@ Native or C++.
 
 - Root runtime execution on the iOS/Android UI thread by default
 - Isolated dedicated-thread runtimes through `new Worker("script.js")`
+- ES module `import` / `import()` via an embedder `load_module` callback
 - Synchronous evaluation and native task dispatch
 - Reference-counted values, host functions, and host objects
 - Promises, `queueMicrotask`, `setTimeout`, and `setInterval`
+- Linux/macOS `qjsi` CLI with filesystem module and worker loading
 - Auto-installed `console`, plus embedder native modules via `loadNativeModule`
 - iOS 13+ XCFramework with a Swift wrapper
 - Android API 24+ AAR with a Kotlin/JNI wrapper
 - `arm64` iOS devices, `arm64`/`x86_64` simulators, and Android
   `arm64-v8a`/`x86_64`
 
-ES module loading, networking, and filesystem APIs are intentionally deferred.
-Evaluated code and worker sources run as classic scripts. Worker names are
-resolved by an embedder callback that may complete asynchronously — for
-example after fetching a remote URL — rather than by built-in network or disk
-I/O.
+Networking and general filesystem JavaScript APIs are intentionally deferred.
+Module and worker sources are supplied by the embedder: the CLI reads files from
+disk, while mobile apps typically resolve names to bundled or fetched source.
 
 ## Build the portable core
 
@@ -37,7 +38,21 @@ The public C header is [`core/include/qjsi/qjsi.h`](core/include/qjsi/qjsi.h).
 The default C runtime is owned by its creating thread. That thread must pump
 asynchronous work with `qjsi_runtime_pump`; iOS and Android wrappers do this
 automatically on their main event loops. Dedicated runtimes remain available
-through `QJSI_THREADING_DEDICATED`.
+through `QJSI_THREADING_DEDICATED`. On Linux and macOS the build also produces
+the `qjsi` CLI when `QJSI_BUILD_CLI` is on (the default for desktop UNIX hosts).
+
+## Linux and macOS CLI
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel --target qjsi_cli
+./build/cli/qjsi samples/cli/main.js
+./build/cli/qjsi -e 'print(1 + 1)'
+```
+
+The CLI evaluates the entry file as an ES module, resolves `import` and
+`new Worker("./file.js")` from the filesystem, and exposes a host `print`
+function. Use `--script` to force classic-script evaluation.
 
 ## iOS
 

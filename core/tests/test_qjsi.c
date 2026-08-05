@@ -448,6 +448,106 @@ static void test_async_workers(qjsi_runtime_t *runtime) {
     signal_state_destroy(&echo);
 }
 
+static char *test_module_loader(
+    qjsi_runtime_t *runtime,
+    const char *module_name,
+    size_t *out_length,
+    void *user_data) {
+    (void)runtime;
+    (void)user_data;
+    const char *source = NULL;
+    if (strcmp(module_name, "lib.js") == 0 ||
+        strcmp(module_name, "./lib.js") == 0) {
+        source = "export function double(value) { return value * 2; }";
+    } else if (strcmp(module_name, "echo.js") == 0 ||
+               strcmp(module_name, "./echo.js") == 0) {
+        source =
+            "import { double } from './lib.js';"
+            "onmessage = e => postMessage({ answer: double(e.data.value) });";
+    } else if (strcmp(module_name, "dynamic-lib.js") == 0 ||
+               strcmp(module_name, "./dynamic-lib.js") == 0) {
+        source = "export const answer = 42;";
+    }
+    if (source == NULL) {
+        return NULL;
+    }
+    if (out_length != NULL) {
+        *out_length = strlen(source);
+    }
+    return strdup(source);
+}
+
+static void test_modules(qjsi_runtime_t *runtime) {
+    qjsi_value_t *value = NULL;
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "import { double } from './lib.js';"
+        "export default double(21);",
+        "main.js",
+        true,
+        &value));
+    CHECK(value != NULL);
+    qjsi_value_release(value);
+
+    signal_state_t state;
+    signal_state_init(&state);
+    install_signal(runtime, &state);
+
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "const mod = await import('./dynamic-lib.js');"
+        "nativeSignal(mod.answer);",
+        "dynamic-main.js",
+        true,
+        NULL));
+    signal_state_pump(runtime, &state);
+    CHECK(state.number == 42);
+    signal_state_destroy(&state);
+}
+
+static void test_module_workers(qjsi_runtime_t *runtime) {
+    signal_state_t state;
+    signal_state_init(&state);
+    install_signal(runtime, &state);
+
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "const worker = new Worker('./echo.js');"
+        "worker.onmessage = e => nativeSignal(e.data.answer);"
+        "worker.postMessage({ value: 21 });",
+        "module-workers.js",
+        true,
+        NULL));
+    signal_state_pump(runtime, &state);
+    CHECK(state.number == 42);
+    signal_state_destroy(&state);
+}
+
+static void test_await_drains_worker_messages(qjsi_runtime_t *runtime) {
+    signal_state_t state;
+    signal_state_init(&state);
+    install_signal(runtime, &state);
+
+    /*
+     * Worker replies must be delivered during top-level await, not only after
+     * the module finishes. nativeSignal(null) would leave state.number at 0.
+     */
+    CHECK_OK(qjsi_eval_module(
+        runtime,
+        "const worker = new Worker('./echo.js');\n"
+        "let answer = null;\n"
+        "worker.onmessage = e => { answer = e.data.answer; };\n"
+        "worker.postMessage({ value: 21 });\n"
+        "await new Promise(r => setTimeout(r, 100));\n"
+        "nativeSignal(answer);\n",
+        "await-worker.js",
+        true,
+        NULL));
+    CHECK(state.called);
+    CHECK(state.number == 42);
+    signal_state_destroy(&state);
+}
+
 typedef struct wrong_thread_state {
     qjsi_runtime_t *runtime;
     qjsi_status_t status;
@@ -627,6 +727,14 @@ int main(void) {
     config.resolve_worker_script = async_worker_script_resolver;
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     test_async_workers(runtime);
+    qjsi_runtime_destroy(runtime);
+
+    config.resolve_worker_script = NULL;
+    config.load_module = test_module_loader;
+    CHECK_OK(qjsi_runtime_create(&config, &runtime));
+    test_modules(runtime);
+    test_module_workers(runtime);
+    test_await_drains_worker_messages(runtime);
     qjsi_runtime_destroy(runtime);
 
     for (int index = 0; index < 10; index++) {
