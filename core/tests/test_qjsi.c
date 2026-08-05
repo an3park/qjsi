@@ -307,6 +307,10 @@ static void worker_script_resolver(
         source =
             "const mod = loadNativeModule('testmod');"
             "postMessage(mod.value);";
+    } else if (strcmp(specifier, "bridge-module-worker.js") == 0) {
+        source =
+            "const mod = loadNativeModule('bridge');"
+            "postMessage(mod.answer);";
     } else if (strcmp(specifier, "missing.js") == 0) {
         qjsi_worker_script_request_reject(request, "missing worker script");
         return;
@@ -685,6 +689,274 @@ static void test_native_modules_worker(qjsi_runtime_t *runtime) {
     signal_state_destroy(&loaded);
 }
 
+static qjsi_value_t *bridge_log_callback(
+    qjsi_runtime_t *runtime,
+    qjsi_value_t *this_value,
+    size_t argc,
+    qjsi_value_t *const *argv,
+    void *user_data) {
+    (void)runtime;
+    (void)this_value;
+    signal_state_t *state = user_data;
+    pthread_mutex_lock(&state->mutex);
+    state->called = true;
+    state->calls++;
+    if (argc > 0) {
+        free(state->string);
+        state->string = NULL;
+        CHECK_OK(qjsi_to_string(argv[0], &state->string, NULL));
+    }
+    pthread_cond_signal(&state->condition);
+    pthread_mutex_unlock(&state->mutex);
+    return NULL;
+}
+
+static void bridge_async_load(
+    qjsi_runtime_t *runtime,
+    qjsi_native_module_t *module,
+    size_t argc,
+    qjsi_value_t *const *argv,
+    qjsi_native_deferred_t *deferred,
+    void *user_data) {
+    (void)module;
+    (void)user_data;
+    const char *path = "";
+    char *owned = NULL;
+    if (argc > 0) {
+        CHECK_OK(qjsi_to_string(argv[0], &owned, NULL));
+        path = owned;
+    }
+    char buffer[128];
+    snprintf(buffer, sizeof(buffer), "loaded:%s", path);
+    qjsi_string_free(owned);
+    qjsi_value_t *value = NULL;
+    CHECK_OK(qjsi_new_string(runtime, buffer, &value));
+    CHECK_OK(qjsi_native_deferred_resolve(deferred, value));
+    qjsi_value_release(value);
+}
+
+static void bridge_on_tap(
+    qjsi_runtime_t *runtime,
+    qjsi_native_module_t *module,
+    const char *event,
+    qjsi_value_t *payload,
+    void *user_data) {
+    (void)runtime;
+    (void)module;
+    CHECK(strcmp(event, "tap") == 0);
+    signal_state_t *state = user_data;
+    pthread_mutex_lock(&state->mutex);
+    state->called = true;
+    state->calls++;
+    free(state->string);
+    state->string = NULL;
+    if (payload != NULL) {
+        CHECK_OK(qjsi_to_string(payload, &state->string, NULL));
+    }
+    pthread_cond_signal(&state->condition);
+    pthread_mutex_unlock(&state->mutex);
+}
+
+typedef struct bridge_async_result_state {
+    signal_state_t signal;
+    qjsi_value_t *value;
+    char *error;
+} bridge_async_result_state_t;
+
+static void bridge_async_result(
+    qjsi_runtime_t *runtime,
+    qjsi_native_module_t *module,
+    qjsi_value_t *value,
+    const char *error,
+    void *user_data) {
+    (void)runtime;
+    (void)module;
+    bridge_async_result_state_t *state = user_data;
+    pthread_mutex_lock(&state->signal.mutex);
+    state->signal.called = true;
+    state->value = value;
+    state->error = error == NULL ? NULL : strdup(error);
+    pthread_cond_signal(&state->signal.condition);
+    pthread_mutex_unlock(&state->signal.mutex);
+}
+
+static void test_native_module_bridge(qjsi_runtime_t *runtime, bool pump) {
+    qjsi_native_module_t *module = NULL;
+    CHECK_OK(qjsi_native_module_create(runtime, "sample", &module));
+
+    qjsi_value_t *platform = NULL;
+    CHECK_OK(qjsi_new_string(runtime, "test", &platform));
+    CHECK_OK(qjsi_native_module_export_value(module, "platform", platform));
+    qjsi_value_release(platform);
+
+    signal_state_t log_state;
+    signal_state_init(&log_state);
+    CHECK_OK(qjsi_native_module_export_function(
+        module, "log", 1, bridge_log_callback, &log_state, NULL));
+    CHECK_OK(qjsi_native_module_export_async(
+        module, "load", 1, bridge_async_load, NULL, NULL));
+
+    signal_state_t tap_state;
+    signal_state_init(&tap_state);
+    CHECK_OK(qjsi_native_module_on(module, "tap", bridge_on_tap, &tap_state, NULL));
+
+    CHECK(qjsi_native_module_export_function(
+        module, "emit", 0, bridge_log_callback, &log_state, NULL) ==
+        QJSI_ERROR_INVALID_ARGUMENT);
+
+    qjsi_value_t *shape = NULL;
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const sample = loadNativeModule('sample');"
+        "globalThis.__sample = sample;"
+        "sample.platform === 'test' &&"
+        " typeof sample.log === 'function' &&"
+        " typeof sample.load === 'function' &&"
+        " typeof sample.export === 'function' &&"
+        " typeof sample.emit === 'function' &&"
+        " typeof sample.addListener === 'function'",
+        "bridge-shape.js",
+        &shape));
+    bool ok = false;
+    CHECK_OK(qjsi_to_bool(shape, &ok));
+    CHECK(ok);
+    qjsi_value_release(shape);
+
+    CHECK_OK(qjsi_eval(runtime, "__sample.log('hello')", "bridge-log.js", NULL));
+    CHECK(log_state.called);
+    CHECK(strcmp(log_state.string, "hello") == 0);
+
+    signal_state_t async_done;
+    signal_state_init(&async_done);
+    install_signal(runtime, &async_done);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "__sample.load('x').then(v => nativeSignal(v));",
+        "bridge-async.js",
+        NULL));
+    if (pump) {
+        signal_state_pump(runtime, &async_done);
+    } else {
+        signal_state_wait(&async_done, "bridge async load");
+    }
+    CHECK(strcmp(async_done.string, "loaded:x") == 0);
+    signal_state_destroy(&async_done);
+
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "__sample.export('validate', n => n > 0);"
+        "__sample.export('fetchExtra', async () => 'extra');"
+        "__sample.emit('tap', 'pressed');",
+        "bridge-js-export.js",
+        NULL));
+    CHECK(tap_state.called);
+    CHECK(strcmp(tap_state.string, "pressed") == 0);
+
+    qjsi_value_t *arg = NULL;
+    CHECK_OK(qjsi_new_number(runtime, 3, &arg));
+    qjsi_value_t *validated = NULL;
+    CHECK_OK(qjsi_native_module_call(module, "validate", 1, &arg, &validated));
+    bool valid = false;
+    CHECK_OK(qjsi_to_bool(validated, &valid));
+    CHECK(valid);
+    qjsi_value_release(validated);
+    qjsi_value_release(arg);
+
+    bridge_async_result_state_t async_result;
+    memset(&async_result, 0, sizeof(async_result));
+    signal_state_init(&async_result.signal);
+    CHECK_OK(qjsi_native_module_call_async(
+        module, "fetchExtra", 0, NULL, bridge_async_result, &async_result));
+    if (pump) {
+        signal_state_pump(runtime, &async_result.signal);
+    } else {
+        signal_state_wait(&async_result.signal, "bridge call_async");
+    }
+    CHECK(async_result.error == NULL);
+    CHECK(async_result.value != NULL);
+    char *extra = NULL;
+    CHECK_OK(qjsi_to_string(async_result.value, &extra, NULL));
+    CHECK(strcmp(extra, "extra") == 0);
+    qjsi_string_free(extra);
+    qjsi_value_release(async_result.value);
+    free(async_result.error);
+    signal_state_destroy(&async_result.signal);
+
+    signal_state_t progress;
+    signal_state_init(&progress);
+    install_signal(runtime, &progress);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "let seen = null;"
+        "function onProgress(value) { seen = value; nativeSignal(value); }"
+        "__sample.addListener('progress', onProgress);"
+        "globalThis.__onProgress = onProgress;",
+        "bridge-listen.js",
+        NULL));
+    qjsi_value_t *payload = NULL;
+    CHECK_OK(qjsi_new_number(runtime, 0.5, &payload));
+    CHECK_OK(qjsi_native_module_emit(module, "progress", payload));
+    qjsi_value_release(payload);
+    if (pump) {
+        signal_state_pump(runtime, &progress);
+    } else {
+        signal_state_wait(&progress, "bridge emit progress");
+    }
+    CHECK(progress.number == 0.5);
+
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "__sample.removeListener('progress', __onProgress);",
+        "bridge-unlisten.js",
+        NULL));
+    progress.called = false;
+    progress.number = 0;
+    CHECK_OK(qjsi_new_number(runtime, 0.9, &payload));
+    CHECK_OK(qjsi_native_module_emit(module, "progress", payload));
+    qjsi_value_release(payload);
+    if (pump) {
+        CHECK_OK(qjsi_runtime_pump(runtime));
+    } else {
+        struct timespec pause = {.tv_nsec = 20 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
+    CHECK(!progress.called);
+    signal_state_destroy(&progress);
+
+    qjsi_value_t *late = NULL;
+    CHECK_OK(qjsi_new_string(runtime, "nope", &late));
+    CHECK(qjsi_native_module_export_value(module, "late", late) ==
+        QJSI_ERROR_INVALID_ARGUMENT);
+    qjsi_value_release(late);
+
+    qjsi_native_module_release(module);
+    signal_state_destroy(&log_state);
+    signal_state_destroy(&tap_state);
+}
+
+static void test_native_module_bridge_worker(qjsi_runtime_t *runtime) {
+    qjsi_native_module_t *module = NULL;
+    CHECK_OK(qjsi_native_module_create(runtime, "bridge", &module));
+    qjsi_value_t *answer = NULL;
+    CHECK_OK(qjsi_new_number(runtime, 11, &answer));
+    CHECK_OK(qjsi_native_module_export_value(module, "answer", answer));
+    qjsi_value_release(answer);
+
+    signal_state_t loaded;
+    signal_state_init(&loaded);
+    install_signal(runtime, &loaded);
+    CHECK_OK(qjsi_eval(
+        runtime,
+        "const bridgeWorker = new Worker('bridge-module-worker.js');"
+        "bridgeWorker.onmessage = e => nativeSignal(e.data);",
+        "bridge-module-worker-parent.js",
+        NULL));
+    signal_state_pump(runtime, &loaded);
+    CHECK(loaded.number == 11);
+    signal_state_destroy(&loaded);
+    qjsi_native_module_release(module);
+}
+
 int main(void) {
     CHECK(strcmp(qjsi_version_string(), "0.1.0") == 0);
     qjsi_runtime_t *runtime = NULL;
@@ -701,6 +973,7 @@ int main(void) {
     test_host_object(runtime);
     test_console(runtime);
     test_native_modules(runtime);
+    test_native_module_bridge(runtime, true);
     test_event_loop(runtime, true);
     test_post(runtime, true);
     test_wrong_thread(runtime);
@@ -713,6 +986,7 @@ int main(void) {
     test_eval_and_values(runtime);
     test_console(runtime);
     test_native_modules(runtime);
+    test_native_module_bridge(runtime, false);
     test_post(runtime, false);
     test_event_loop(runtime, false);
     qjsi_runtime_destroy(runtime);
@@ -722,6 +996,7 @@ int main(void) {
     CHECK_OK(qjsi_runtime_create(&config, &runtime));
     test_workers(runtime);
     test_native_modules_worker(runtime);
+    test_native_module_bridge_worker(runtime);
     qjsi_runtime_destroy(runtime);
 
     config.resolve_worker_script = async_worker_script_resolver;

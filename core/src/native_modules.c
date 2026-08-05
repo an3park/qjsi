@@ -4,18 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct qjsi_native_module_entry {
-    char *name;
-    qjsi_native_module_populate_fn populate_internals;
-    char *bootstrap_js;
-    void *user_data;
-    qjsi_host_object_finalize_fn finalize;
-    bool owns_finalize;
-    bool has_exports;
-    JSValue exports;
-    struct qjsi_native_module_entry *next;
-};
-
 static void qjsi_native_module_entry_clear_exports(
     qjsi_runtime_t *runtime, qjsi_native_module_entry_t *entry) {
     if (entry == NULL || !entry->has_exports) {
@@ -34,6 +22,11 @@ static void qjsi_native_module_entry_free(
         return;
     }
     qjsi_native_module_entry_clear_exports(runtime, entry);
+    if (entry->bridge_live_free != NULL && entry->bridge_live != NULL) {
+        entry->bridge_live_free(runtime, entry->bridge_live);
+        entry->bridge_live = NULL;
+        entry->bridge_live_free = NULL;
+    }
     if (entry->owns_finalize && entry->finalize != NULL) {
         entry->finalize(entry->user_data);
     }
@@ -42,8 +35,11 @@ static void qjsi_native_module_entry_free(
     free(entry);
 }
 
-static qjsi_native_module_entry_t *qjsi_native_module_find(
+qjsi_native_module_entry_t *qjsi_native_module_find_entry(
     qjsi_runtime_t *runtime, const char *name) {
+    if (runtime == NULL || name == NULL) {
+        return NULL;
+    }
     for (qjsi_native_module_entry_t *entry = runtime->native_modules;
          entry != NULL;
          entry = entry->next) {
@@ -52,6 +48,11 @@ static qjsi_native_module_entry_t *qjsi_native_module_find(
         }
     }
     return NULL;
+}
+
+static qjsi_native_module_entry_t *qjsi_native_module_find(
+    qjsi_runtime_t *runtime, const char *name) {
+    return qjsi_native_module_find_entry(runtime, name);
 }
 
 static qjsi_status_t qjsi_native_module_entry_copy(

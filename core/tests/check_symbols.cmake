@@ -35,6 +35,18 @@ if(NOT symbols MATCHES "qjsi_runtime_register_native_module")
     message(FATAL_ERROR "QJSI native module symbols are missing from ${LIBRARY}")
 endif()
 
+if(NOT symbols MATCHES "qjsi_native_module_create" OR
+   NOT symbols MATCHES "qjsi_native_module_export_function" OR
+   NOT symbols MATCHES "qjsi_native_module_export_async" OR
+   NOT symbols MATCHES "qjsi_native_module_on" OR
+   NOT symbols MATCHES "qjsi_native_module_emit" OR
+   NOT symbols MATCHES "qjsi_native_module_call" OR
+   NOT symbols MATCHES "qjsi_native_module_call_async" OR
+   NOT symbols MATCHES "qjsi_native_deferred_resolve" OR
+   NOT symbols MATCHES "qjsi_native_deferred_reject")
+    message(FATAL_ERROR "QJSI bidirectional native module symbols are missing from ${LIBRARY}")
+endif()
+
 if(symbols MATCHES "[ \t]_?JS_[A-Za-z0-9_]+")
     message(FATAL_ERROR "QuickJS symbols leaked into the QJSI core archive")
 endif()
