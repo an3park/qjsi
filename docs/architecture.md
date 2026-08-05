@@ -115,10 +115,12 @@ bootstrap protocol instead:
 
 Internal modules such as `console` auto-install on every runtime (root and
 workers) and publish globals. External modules are registered per runtime with
-`qjsi_runtime_register_native_module` and activated only when script calls
-`loadNativeModule(name)`, which returns a cached exports object and does not
-set globals. Worker children inherit the parent's registration table but keep a
-separate exports cache. See [Creating native modules](native-modules.md).
+`qjsi_native_module_create` (recommended bidirectional API) or
+`qjsi_runtime_register_native_module` (custom bootstrap) and activated only
+when script calls `loadNativeModule(name)`, which returns a cached exports
+object and does not set globals. Worker children inherit the parent's
+registration table but keep a separate exports cache. See
+[Creating native modules](native-modules.md).
 
 ## Deferred capabilities
 

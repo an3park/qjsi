@@ -28,6 +28,8 @@ extern "C" {
 typedef struct qjsi_runtime qjsi_runtime_t;
 typedef struct qjsi_value qjsi_value_t;
 typedef struct qjsi_worker_script_request qjsi_worker_script_request_t;
+typedef struct qjsi_native_module qjsi_native_module_t;
+typedef struct qjsi_native_deferred qjsi_native_deferred_t;
 
 typedef enum qjsi_status {
     QJSI_OK = 0,
@@ -163,6 +165,35 @@ typedef struct qjsi_native_module_def {
     qjsi_host_object_finalize_fn finalize;
 } qjsi_native_module_def_t;
 
+/*
+ * High-level bidirectional native modules. create() registers name for
+ * loadNativeModule. export_* / on must run before the first loadNativeModule
+ * for that name. JS surface: export, emit, addListener, removeListener, plus
+ * host exports. Async host exports become Promises; call_async unwraps JS
+ * Promises.
+ */
+typedef void (*qjsi_native_event_fn)(
+    qjsi_runtime_t *runtime,
+    qjsi_native_module_t *module,
+    const char *event,
+    qjsi_value_t *payload,
+    void *user_data);
+
+typedef void (*qjsi_native_async_fn)(
+    qjsi_runtime_t *runtime,
+    qjsi_native_module_t *module,
+    size_t argc,
+    qjsi_value_t *const *argv,
+    qjsi_native_deferred_t *deferred,
+    void *user_data);
+
+typedef void (*qjsi_native_async_result_fn)(
+    qjsi_runtime_t *runtime,
+    qjsi_native_module_t *module,
+    qjsi_value_t *value,
+    const char *error,
+    void *user_data);
+
 QJSI_API const char *qjsi_version_string(void);
 QJSI_API const char *qjsi_status_string(qjsi_status_t status);
 
@@ -222,6 +253,59 @@ QJSI_API qjsi_status_t qjsi_eval_module(
 QJSI_API qjsi_status_t qjsi_runtime_register_native_module(
     qjsi_runtime_t *runtime,
     const qjsi_native_module_def_t *def);
+
+QJSI_API qjsi_status_t qjsi_native_module_create(
+    qjsi_runtime_t *runtime,
+    const char *name,
+    qjsi_native_module_t **out_module);
+QJSI_API qjsi_status_t qjsi_native_module_export_value(
+    qjsi_native_module_t *module,
+    const char *name,
+    qjsi_value_t *value);
+QJSI_API qjsi_status_t qjsi_native_module_export_function(
+    qjsi_native_module_t *module,
+    const char *name,
+    int32_t length,
+    qjsi_host_function_fn callback,
+    void *user_data,
+    qjsi_host_object_finalize_fn finalize);
+QJSI_API qjsi_status_t qjsi_native_module_export_async(
+    qjsi_native_module_t *module,
+    const char *name,
+    int32_t length,
+    qjsi_native_async_fn callback,
+    void *user_data,
+    qjsi_host_object_finalize_fn finalize);
+QJSI_API qjsi_status_t qjsi_native_module_on(
+    qjsi_native_module_t *module,
+    const char *event,
+    qjsi_native_event_fn callback,
+    void *user_data,
+    qjsi_host_object_finalize_fn finalize);
+QJSI_API qjsi_status_t qjsi_native_module_emit(
+    qjsi_native_module_t *module,
+    const char *event,
+    qjsi_value_t *payload);
+QJSI_API qjsi_status_t qjsi_native_module_call(
+    qjsi_native_module_t *module,
+    const char *name,
+    size_t argc,
+    qjsi_value_t *const *argv,
+    qjsi_value_t **out_value);
+QJSI_API qjsi_status_t qjsi_native_module_call_async(
+    qjsi_native_module_t *module,
+    const char *name,
+    size_t argc,
+    qjsi_value_t *const *argv,
+    qjsi_native_async_result_fn callback,
+    void *user_data);
+QJSI_API qjsi_status_t qjsi_native_deferred_resolve(
+    qjsi_native_deferred_t *deferred,
+    qjsi_value_t *value);
+QJSI_API qjsi_status_t qjsi_native_deferred_reject(
+    qjsi_native_deferred_t *deferred,
+    const char *message);
+QJSI_API void qjsi_native_module_release(qjsi_native_module_t *module);
 
 QJSI_API qjsi_value_t *qjsi_value_retain(qjsi_value_t *value);
 QJSI_API void qjsi_value_release(qjsi_value_t *value);

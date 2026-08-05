@@ -112,6 +112,39 @@ private final class HostFunctionBox {
     }
 }
 
+private final class AsyncFunctionBox {
+    unowned let runtime: QJSIRuntime
+    let body: ([QJSIValue], @escaping (Result<QJSIValue?, Error>) -> Void) -> Void
+
+    init(
+        runtime: QJSIRuntime,
+        body: @escaping ([QJSIValue], @escaping (Result<QJSIValue?, Error>) -> Void) -> Void
+    ) {
+        self.runtime = runtime
+        self.body = body
+    }
+}
+
+private final class EventHandlerBox {
+    unowned let runtime: QJSIRuntime
+    let body: (QJSIValue?) -> Void
+
+    init(runtime: QJSIRuntime, body: @escaping (QJSIValue?) -> Void) {
+        self.runtime = runtime
+        self.body = body
+    }
+}
+
+private final class AsyncCallBox {
+    let body: (Result<QJSIValue?, Error>) -> Void
+    unowned let runtime: QJSIRuntime
+
+    init(runtime: QJSIRuntime, body: @escaping (Result<QJSIValue?, Error>) -> Void) {
+        self.runtime = runtime
+        self.body = body
+    }
+}
+
 private let hostFunctionBridge: qjsi_host_function_fn = {
     _, _, count, arguments, context in
     guard let context else { return nil }
@@ -133,6 +166,74 @@ private let hostFunctionBridge: qjsi_host_function_fn = {
 private let hostFunctionFinalizer: qjsi_host_object_finalize_fn = { context in
     guard let context else { return }
     Unmanaged<HostFunctionBox>.fromOpaque(context).release()
+}
+
+private let asyncFunctionBridge: qjsi_native_async_fn = {
+    _, _, count, arguments, deferred, context in
+    guard let context, let deferred else { return }
+    let box = Unmanaged<AsyncFunctionBox>.fromOpaque(context).takeUnretainedValue()
+    var values: [QJSIValue] = []
+    values.reserveCapacity(count)
+    for index in 0..<count {
+        if let handle = arguments?[index] {
+            values.append(QJSIValue(
+                handle: qjsi_value_retain(handle)!,
+                runtime: box.runtime,
+                owned: true
+            ))
+        }
+    }
+    box.body(values) { result in
+        switch result {
+        case .success(let value):
+            _ = qjsi_native_deferred_resolve(deferred, value?.takeForTransfer())
+        case .failure(let error):
+            String(describing: error).withCString { message in
+                _ = qjsi_native_deferred_reject(deferred, message)
+            }
+        }
+    }
+}
+
+private let asyncFunctionFinalizer: qjsi_host_object_finalize_fn = { context in
+    guard let context else { return }
+    Unmanaged<AsyncFunctionBox>.fromOpaque(context).release()
+}
+
+private let eventHandlerBridge: qjsi_native_event_fn = {
+    _, _, _, payload, context in
+    guard let context else { return }
+    let box = Unmanaged<EventHandlerBox>.fromOpaque(context).takeUnretainedValue()
+    let value: QJSIValue? = payload.map {
+        QJSIValue(handle: qjsi_value_retain($0)!, runtime: box.runtime, owned: true)
+    }
+    box.body(value)
+}
+
+private let eventHandlerFinalizer: qjsi_host_object_finalize_fn = { context in
+    guard let context else { return }
+    Unmanaged<EventHandlerBox>.fromOpaque(context).release()
+}
+
+private let asyncCallResultBridge: qjsi_native_async_result_fn = {
+    _, _, value, error, context in
+    guard let context else {
+        if let value { qjsi_value_release(value) }
+        return
+    }
+    let box = Unmanaged<AsyncCallBox>.fromOpaque(context).takeRetainedValue()
+    if let error {
+        if let value { qjsi_value_release(value) }
+        box.body(.failure(QJSIError(
+            status: QJSI_ERROR_JS_EXCEPTION,
+            message: String(cString: error)
+        )))
+        return
+    }
+    let wrapped: QJSIValue? = value.map {
+        QJSIValue(handle: $0, runtime: box.runtime, owned: true)
+    }
+    box.body(.success(wrapped))
 }
 
 private final class RuntimeBridgeBox {
@@ -287,31 +388,13 @@ public final class QJSIRuntime {
         return QJSIValue(handle: result!, runtime: self)
     }
 
-    public func installFunction(
-        _ name: String,
-        argumentCount: Int32 = 0,
-        body: @escaping ([QJSIValue]) throws -> QJSIValue?
-    ) throws {
+    /// Creates a bidirectional native module registered for `loadNativeModule(name)`.
+    public func createNativeModule(_ name: String) throws -> QJSINativeModule {
         precondition(Thread.isMainThread, "QJSIRuntime must be used on the main thread")
         guard let handle else { throw stoppedError() }
-        let box = Unmanaged.passRetained(HostFunctionBox(runtime: self, body: body))
-        var function: OpaquePointer?
-        let status = qjsi_new_host_function(
-            handle,
-            name,
-            argumentCount,
-            hostFunctionBridge,
-            box.toOpaque(),
-            hostFunctionFinalizer,
-            &function
-        )
-        guard status == QJSI_OK, let function else {
-            box.release()
-            try check(status)
-            return
-        }
-        defer { qjsi_value_release(function) }
-        try check(qjsi_set_global(handle, name, function))
+        var module: OpaquePointer?
+        try check(qjsi_native_module_create(handle, name, &module))
+        return QJSINativeModule(handle: module!, runtime: self)
     }
 
     fileprivate func schedulePump(delayMilliseconds: Int64) {
@@ -368,5 +451,158 @@ public final class QJSIRuntime {
             status: QJSI_ERROR_RUNTIME_STOPPED,
             message: "QJSI runtime is closed"
         )
+    }
+}
+
+/// Thin Swift wrapper around `qjsi_native_module_t`.
+public final class QJSINativeModule {
+    private var handle: OpaquePointer?
+    private let runtime: QJSIRuntime
+
+    fileprivate init(handle: OpaquePointer, runtime: QJSIRuntime) {
+        self.handle = handle
+        self.runtime = runtime
+    }
+
+    deinit {
+        if let handle {
+            qjsi_native_module_release(handle)
+        }
+    }
+
+    public func export(_ name: String, _ value: QJSIValue) throws {
+        precondition(Thread.isMainThread, "QJSINativeModule must be used on the main thread")
+        guard let handle, let valueHandle = value.handle else {
+            throw runtime.stoppedError()
+        }
+        try runtime.check(qjsi_native_module_export_value(handle, name, valueHandle))
+    }
+
+    public func export(
+        _ name: String,
+        argumentCount: Int32 = 0,
+        body: @escaping ([QJSIValue]) throws -> QJSIValue?
+    ) throws {
+        precondition(Thread.isMainThread, "QJSINativeModule must be used on the main thread")
+        guard let handle else { throw runtime.stoppedError() }
+        let box = Unmanaged.passRetained(HostFunctionBox(runtime: runtime, body: body))
+        let status = qjsi_native_module_export_function(
+            handle,
+            name,
+            argumentCount,
+            hostFunctionBridge,
+            box.toOpaque(),
+            hostFunctionFinalizer
+        )
+        if status != QJSI_OK {
+            box.release()
+            try runtime.check(status)
+        }
+    }
+
+    public func exportAsync(
+        _ name: String,
+        argumentCount: Int32 = 0,
+        body: @escaping ([QJSIValue], @escaping (Result<QJSIValue?, Error>) -> Void) -> Void
+    ) throws {
+        precondition(Thread.isMainThread, "QJSINativeModule must be used on the main thread")
+        guard let handle else { throw runtime.stoppedError() }
+        let box = Unmanaged.passRetained(AsyncFunctionBox(runtime: runtime, body: body))
+        let status = qjsi_native_module_export_async(
+            handle,
+            name,
+            argumentCount,
+            asyncFunctionBridge,
+            box.toOpaque(),
+            asyncFunctionFinalizer
+        )
+        if status != QJSI_OK {
+            box.release()
+            try runtime.check(status)
+        }
+    }
+
+    public func on(_ event: String, body: @escaping (QJSIValue?) -> Void) throws {
+        precondition(Thread.isMainThread, "QJSINativeModule must be used on the main thread")
+        guard let handle else { throw runtime.stoppedError() }
+        let box = Unmanaged.passRetained(EventHandlerBox(runtime: runtime, body: body))
+        let status = qjsi_native_module_on(
+            handle,
+            event,
+            eventHandlerBridge,
+            box.toOpaque(),
+            eventHandlerFinalizer
+        )
+        if status != QJSI_OK {
+            box.release()
+            try runtime.check(status)
+        }
+    }
+
+    public func emit(_ event: String, _ payload: QJSIValue? = nil) throws {
+        precondition(Thread.isMainThread, "QJSINativeModule must be used on the main thread")
+        guard let handle else { throw runtime.stoppedError() }
+        try runtime.check(qjsi_native_module_emit(handle, event, payload?.handle))
+    }
+
+    public func call(_ name: String, _ arguments: [QJSIValue] = []) throws -> QJSIValue? {
+        precondition(Thread.isMainThread, "QJSINativeModule must be used on the main thread")
+        guard let handle else { throw runtime.stoppedError() }
+        var result: OpaquePointer?
+        let status: qjsi_status_t
+        if arguments.isEmpty {
+            status = qjsi_native_module_call(handle, name, 0, nil, &result)
+        } else {
+            var pointers: [OpaquePointer?] = arguments.map(\.handle)
+            status = pointers.withUnsafeMutableBufferPointer { buffer in
+                qjsi_native_module_call(
+                    handle,
+                    name,
+                    arguments.count,
+                    buffer.baseAddress,
+                    &result
+                )
+            }
+        }
+        try runtime.check(status)
+        guard let result else { return nil }
+        return QJSIValue(handle: result, runtime: runtime)
+    }
+
+    public func callAsync(
+        _ name: String,
+        _ arguments: [QJSIValue] = [],
+        completion: @escaping (Result<QJSIValue?, Error>) -> Void
+    ) throws {
+        precondition(Thread.isMainThread, "QJSINativeModule must be used on the main thread")
+        guard let handle else { throw runtime.stoppedError() }
+        let box = Unmanaged.passRetained(AsyncCallBox(runtime: runtime, body: completion))
+        let status: qjsi_status_t
+        if arguments.isEmpty {
+            status = qjsi_native_module_call_async(
+                handle,
+                name,
+                0,
+                nil,
+                asyncCallResultBridge,
+                box.toOpaque()
+            )
+        } else {
+            var pointers: [OpaquePointer?] = arguments.map(\.handle)
+            status = pointers.withUnsafeMutableBufferPointer { buffer in
+                qjsi_native_module_call_async(
+                    handle,
+                    name,
+                    arguments.count,
+                    buffer.baseAddress,
+                    asyncCallResultBridge,
+                    box.toOpaque()
+                )
+            }
+        }
+        if status != QJSI_OK {
+            box.release()
+            try runtime.check(status)
+        }
     }
 }

@@ -101,9 +101,11 @@ static qjsi_value_t *native_answer(
 }
 ```
 
-Create it with `qjsi_new_host_function`, then expose it with
-`qjsi_set_global` or `qjsi_set_property`. The optional finalizer owns cleanup
-of `user_data`.
+Create it with `qjsi_new_host_function`. For embedder-facing APIs, expose host
+functions through [native modules](native-modules.md) (`qjsi_native_module_export_function`
+or a custom module bootstrap with `qjsi_set_property` on `__qjsi_internals`).
+Do not install ad-hoc globals for app features. The optional finalizer owns
+cleanup of `user_data`.
 
 Host-object `get` callbacks follow the same return-ownership rule. Their `set`
 callbacks receive a borrowed value and report whether the assignment was
@@ -148,26 +150,21 @@ through `load_module`.
 ## Native modules
 
 `console` is always installed. Embedders add optional APIs (filesystem, device
-bridges, and so on) as external native modules. See
-[Creating native modules](native-modules.md) for the full guide.
-
-Short form:
+bridges, and so on) as external native modules. Prefer the high-level
+bidirectional API; see [Creating native modules](native-modules.md).
 
 ```c
-qjsi_native_module_def_t def = {
-    .name = "fs",
-    .populate_internals = fs_populate, /* fill __qjsi_internals */
-    .bootstrap_js =
-        "(function (internals) {\n"
-        "  return { readFile: (path) => internals.readFile(path) };\n"
-        "})(__qjsi_internals);\n",
-};
-qjsi_runtime_register_native_module(runtime, &def);
+qjsi_native_module_t *module = NULL;
+qjsi_native_module_create(runtime, "sample", &module);
+qjsi_native_module_export_function(module, "log", 1, log_fn, NULL, NULL);
+qjsi_native_module_release(module);
 ```
 
 ```js
-const fs = loadNativeModule('fs'); // cached exports object, not a global
+const { log } = loadNativeModule('sample'); // cached exports object, not a global
 ```
+
+Custom bootstraps remain available via `qjsi_runtime_register_native_module`.
 
 ## Lifecycle rules
 

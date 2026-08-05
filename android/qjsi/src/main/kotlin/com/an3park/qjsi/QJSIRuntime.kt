@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.io.Closeable
+import kotlin.jvm.JvmStatic
 import kotlin.math.max
 
 public fun interface QJSIHostFunction {
@@ -12,6 +13,28 @@ public fun interface QJSIHostFunction {
      * is converted to a string. Returning null produces JavaScript undefined.
      */
     public fun invoke(argument: String?): String?
+}
+
+public fun interface QJSIAsyncHostFunction {
+    /**
+     * Called on the runtime's JavaScript thread. Call [resolve] or [reject]
+     * exactly once, synchronously or later from any thread.
+     */
+    public fun invoke(
+        argument: String?,
+        resolve: (String?) -> Unit,
+        reject: (String) -> Unit,
+    )
+}
+
+public fun interface QJSIEventListener {
+    /** Called on the runtime's JavaScript thread when JS emits [payload]. */
+    public fun onEvent(payload: String?)
+}
+
+public fun interface QJSIAsyncResultCallback {
+    /** [error] is null on success. */
+    public fun onResult(value: String?, error: String?)
 }
 
 public fun interface QJSIWorkerScriptResolver {
@@ -31,6 +54,160 @@ public fun interface QJSIWorkerScriptResolver {
 }
 
 public class QJSIException(message: String) : RuntimeException(message)
+
+public class QJSINativeModule internal constructor(
+    private val runtimeHandle: Long,
+    private var handle: Long,
+) : Closeable {
+    @Synchronized
+    public fun export(name: String, value: String) {
+        checkMainThread()
+        checkOpen()
+        nativeExportValue(runtimeHandle, handle, name, value)
+    }
+
+    @Synchronized
+    public fun export(name: String, callback: QJSIHostFunction) {
+        checkMainThread()
+        checkOpen()
+        nativeExportFunction(runtimeHandle, handle, name, callback)
+    }
+
+    @Synchronized
+    public fun exportAsync(name: String, callback: QJSIAsyncHostFunction) {
+        checkMainThread()
+        checkOpen()
+        nativeExportAsync(runtimeHandle, handle, name, callback)
+    }
+
+    @Synchronized
+    public fun on(event: String, listener: QJSIEventListener) {
+        checkMainThread()
+        checkOpen()
+        nativeOn(runtimeHandle, handle, event, listener)
+    }
+
+    @Synchronized
+    public fun emit(event: String, payload: String? = null) {
+        checkMainThread()
+        checkOpen()
+        nativeEmit(runtimeHandle, handle, event, payload)
+    }
+
+    @Synchronized
+    public fun call(name: String, argument: String? = null): String? {
+        checkMainThread()
+        checkOpen()
+        return nativeCall(runtimeHandle, handle, name, argument)
+    }
+
+    @Synchronized
+    public fun callAsync(
+        name: String,
+        argument: String? = null,
+        callback: QJSIAsyncResultCallback,
+    ) {
+        checkMainThread()
+        checkOpen()
+        nativeCallAsync(runtimeHandle, handle, name, argument, callback)
+    }
+
+    @Synchronized
+    override fun close() {
+        checkMainThread()
+        if (handle != 0L) {
+            nativeRelease(handle)
+            handle = 0L
+        }
+    }
+
+    private fun checkOpen() {
+        check(handle != 0L) { "QJSI native module is closed" }
+    }
+
+    private fun checkMainThread() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "QJSINativeModule must be used on the Android main thread"
+        }
+    }
+
+    private external fun nativeExportValue(
+        runtimeHandle: Long,
+        handle: Long,
+        name: String,
+        value: String,
+    )
+    private external fun nativeExportFunction(
+        runtimeHandle: Long,
+        handle: Long,
+        name: String,
+        callback: QJSIHostFunction,
+    )
+    private external fun nativeExportAsync(
+        runtimeHandle: Long,
+        handle: Long,
+        name: String,
+        callback: QJSIAsyncHostFunction,
+    )
+    private external fun nativeOn(
+        runtimeHandle: Long,
+        handle: Long,
+        event: String,
+        listener: QJSIEventListener,
+    )
+    private external fun nativeEmit(
+        runtimeHandle: Long,
+        handle: Long,
+        event: String,
+        payload: String?,
+    )
+    private external fun nativeCall(
+        runtimeHandle: Long,
+        handle: Long,
+        name: String,
+        argument: String?,
+    ): String?
+    private external fun nativeCallAsync(
+        runtimeHandle: Long,
+        handle: Long,
+        name: String,
+        argument: String?,
+        callback: QJSIAsyncResultCallback,
+    )
+    private external fun nativeRelease(handle: Long)
+
+    public companion object {
+        init {
+            System.loadLibrary("qjsi_jni")
+        }
+
+        @JvmStatic
+        public fun nativeDeferredResolveProxy(
+            proxyHandle: Long,
+        ): (String?) -> Unit = { value ->
+            nativeDeferredResolve(proxyHandle, value)
+        }
+
+        @JvmStatic
+        public fun nativeDeferredRejectProxy(
+            proxyHandle: Long,
+        ): (String) -> Unit = { message ->
+            nativeDeferredReject(proxyHandle, message)
+        }
+
+        @JvmStatic
+        private external fun nativeDeferredResolve(
+            proxyHandle: Long,
+            value: String?,
+        )
+
+        @JvmStatic
+        private external fun nativeDeferredReject(
+            proxyHandle: Long,
+            message: String?,
+        )
+    }
+}
 
 public class QJSIRuntime(
     private val workerScriptResolver: QJSIWorkerScriptResolver? = null,
@@ -60,10 +237,10 @@ public class QJSIRuntime(
     }
 
     @Synchronized
-    public fun installFunction(name: String, callback: QJSIHostFunction) {
+    public fun createNativeModule(name: String): QJSINativeModule {
         checkMainThread()
         checkOpen()
-        nativeInstallFunction(handle, name, callback)
+        return QJSINativeModule(handle, nativeCreateModule(handle, name))
     }
 
     @Synchronized
@@ -130,11 +307,7 @@ public class QJSIRuntime(
         source: String,
         filename: String,
     ): String
-    private external fun nativeInstallFunction(
-        handle: Long,
-        name: String,
-        callback: QJSIHostFunction,
-    )
+    private external fun nativeCreateModule(handle: Long, name: String): Long
     private external fun nativeCompleteWorkerScript(
         requestHandle: Long,
         source: String?,
