@@ -126,6 +126,7 @@ QJSIRuntime(
         "const { log } = loadNativeModule('sample'); log('ready'); 6 * 7",
     )
     println(answer.asNumber())
+    answer.close()
 }
 ```
 

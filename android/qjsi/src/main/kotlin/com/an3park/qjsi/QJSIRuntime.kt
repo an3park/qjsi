@@ -308,6 +308,26 @@ public class QJSIRuntime(
     }
 
     /**
+     * Releases a native value handle on the main looper. No-ops if the runtime
+     * is already closed (destruction owns remaining heap cleanup).
+     */
+    internal fun releaseNativeHandle(valueHandle: Long) {
+        if (valueHandle == 0L) {
+            return
+        }
+        val release = Runnable {
+            if (handle != 0L) {
+                QJSIValue.releaseHandle(valueHandle)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            release.run()
+        } else {
+            mainHandler.post(release)
+        }
+    }
+
+    /**
      * Builds owned [QJSIValue] wrappers for JNI-retained argument handles.
      * Called from native host callbacks on the JavaScript thread.
      */

@@ -17,8 +17,12 @@ public enum class QJSIValueType {
 /**
  * Owned reference to a JavaScript value.
  *
- * Values belong to a single [QJSIRuntime] and must be used on the Android main
- * thread. Closing the runtime invalidates outstanding values.
+ * Values belong to a single [QJSIRuntime]. Typed accessors must be used on the
+ * Android main thread. Prefer [close] / `use {}` when done; a finalizer releases
+ * any handle that escapes without an explicit close.
+ *
+ * [takeHandle] is safe from any thread so async deferred resolve can run off the
+ * main looper as documented for [QJSIAsyncHostFunction].
  */
 public class QJSIValue internal constructor(
     private val runtime: QJSIRuntime,
@@ -31,41 +35,49 @@ public class QJSIValue internal constructor(
 
     public fun type(): QJSIValueType {
         checkMainThread()
-        checkOpen()
-        return TYPE_VALUES[nativeType(handle)]
+        val current = peekHandle()
+        check(current != 0L) { "QJSIValue is closed" }
+        return TYPE_VALUES[nativeType(current)]
     }
 
     public fun asBoolean(): Boolean {
         checkMainThread()
-        checkOpen()
-        return nativeToBoolean(handle)
+        val current = peekHandle()
+        check(current != 0L) { "QJSIValue is closed" }
+        return nativeToBoolean(current)
     }
 
     public fun asNumber(): Double {
         checkMainThread()
-        checkOpen()
-        return nativeToNumber(handle)
+        val current = peekHandle()
+        check(current != 0L) { "QJSIValue is closed" }
+        return nativeToNumber(current)
     }
 
     public fun asString(): String {
         checkMainThread()
-        checkOpen()
-        return nativeToString(handle)
+        val current = peekHandle()
+        check(current != 0L) { "QJSIValue is closed" }
+        return nativeToString(current)
     }
 
     /**
      * Transfers ownership of the native handle to JNI. After this returns the
      * Kotlin wrapper is empty and must not be used.
+     *
+     * Safe from any thread (required for async deferred resolve).
      */
+    @Synchronized
     public fun takeHandle(): Long {
-        checkMainThread()
         val transferred = handle
         handle = 0L
         return transferred
     }
 
+    @Synchronized
     internal fun peekHandle(): Long = handle
 
+    @Synchronized
     internal fun invalidate() {
         if (handle != 0L) {
             nativeRelease(handle)
@@ -75,12 +87,24 @@ public class QJSIValue internal constructor(
 
     @Synchronized
     override fun close() {
-        checkMainThread()
-        invalidate()
+        if (handle == 0L) {
+            return
+        }
+        val transferred = handle
+        handle = 0L
+        runtime.releaseNativeHandle(transferred)
     }
 
-    private fun checkOpen() {
-        check(handle != 0L) { "QJSIValue is closed" }
+    @Suppress("deprecation")
+    protected fun finalize() {
+        val transferred: Long
+        synchronized(this) {
+            transferred = handle
+            handle = 0L
+        }
+        if (transferred != 0L) {
+            runtime.releaseNativeHandle(transferred)
+        }
     }
 
     private fun checkMainThread() {
@@ -89,11 +113,18 @@ public class QJSIValue internal constructor(
         }
     }
 
-    private companion object {
+    internal companion object {
         private val TYPE_VALUES = QJSIValueType.entries.toTypedArray()
 
         init {
             System.loadLibrary("qjsi_jni")
+        }
+
+        @JvmStatic
+        internal fun releaseHandle(handle: Long) {
+            if (handle != 0L) {
+                nativeRelease(handle)
+            }
         }
 
         @JvmStatic

@@ -41,6 +41,7 @@ class MainActivity : Activity() {
             "sample.js",
         )
         output.text = "Synchronous result: ${result.asNumber().toInt()}"
+        result.close()
     }
 
     override fun onDestroy() {
