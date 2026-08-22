@@ -24,8 +24,8 @@ class MainActivity : Activity() {
             },
         )
         val sample = runtime.createNativeModule("sample")
-        sample.export("log") { message ->
-            output.text = message ?: "undefined"
+        sample.export("log") { args ->
+            output.text = args.getOrNull(0)?.asString() ?: "undefined"
             null
         }
         val result = runtime.evaluate(
@@ -40,7 +40,8 @@ class MainActivity : Activity() {
             """.trimIndent(),
             "sample.js",
         )
-        output.text = "Synchronous result: $result"
+        output.text = "Synchronous result: ${result.asNumber().toInt()}"
+        result.close()
     }
 
     override fun onDestroy() {
