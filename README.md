@@ -118,11 +118,14 @@ QJSIRuntime(
     },
 ).use { runtime ->
     val sample = runtime.createNativeModule("sample")
-    sample.export("log") { message ->
-        println(message)
+    sample.export("log") { args ->
+        println(args.getOrNull(0)?.asString())
         null
     }
-    println(runtime.evaluate("const { log } = loadNativeModule('sample'); log('ready'); 6 * 7"))
+    val answer = runtime.evaluate(
+        "const { log } = loadNativeModule('sample'); log('ready'); 6 * 7",
+    )
+    println(answer.asNumber())
 }
 ```
 

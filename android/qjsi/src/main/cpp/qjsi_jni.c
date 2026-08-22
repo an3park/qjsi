@@ -1,34 +1,11 @@
 #include <jni.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "qjsi/qjsi.h"
-
-typedef struct qjsi_java_host_function {
-    JavaVM *vm;
-    jobject callback;
-    jmethodID invoke;
-} qjsi_java_host_function_t;
-
-typedef struct qjsi_java_async_function {
-    JavaVM *vm;
-    jobject callback;
-    jmethodID invoke;
-} qjsi_java_async_function_t;
-
-typedef struct qjsi_java_event_listener {
-    JavaVM *vm;
-    jobject callback;
-    jmethodID on_event;
-} qjsi_java_event_listener_t;
-
-typedef struct qjsi_java_async_result {
-    JavaVM *vm;
-    jobject callback;
-    jmethodID on_result;
-} qjsi_java_async_result_t;
 
 typedef struct qjsi_java_runtime {
     qjsi_runtime_t *runtime;
@@ -36,20 +13,126 @@ typedef struct qjsi_java_runtime {
     jobject instance;
     jmethodID schedule_pump;
     jmethodID resolve_worker_script;
+    jmethodID wrap_values;
+    jmethodID wrap_value;
 } qjsi_java_runtime_t;
 
+typedef struct qjsi_java_host_function {
+    JavaVM *vm;
+    qjsi_java_runtime_t *wrapper;
+    jobject callback;
+    jmethodID invoke;
+} qjsi_java_host_function_t;
+
+typedef struct qjsi_java_async_function {
+    JavaVM *vm;
+    qjsi_java_runtime_t *wrapper;
+    jobject callback;
+    jmethodID invoke;
+} qjsi_java_async_function_t;
+
+typedef struct qjsi_java_event_listener {
+    JavaVM *vm;
+    qjsi_java_runtime_t *wrapper;
+    jobject callback;
+    jmethodID on_event;
+} qjsi_java_event_listener_t;
+
+typedef struct qjsi_java_async_result {
+    JavaVM *vm;
+    qjsi_java_runtime_t *wrapper;
+    jobject callback;
+    jmethodID on_result;
+} qjsi_java_async_result_t;
+
+typedef struct qjsi_java_deferred_proxy {
+    qjsi_runtime_t *runtime;
+    _Atomic(qjsi_native_deferred_t *) deferred;
+} qjsi_java_deferred_proxy_t;
+
+typedef struct qjsi_jni_cache {
+    jclass exception_class;
+    jclass module_class;
+    jclass value_class;
+    jmethodID value_take_handle;
+    jmethodID deferred_resolve_proxy;
+    jmethodID deferred_reject_proxy;
+} qjsi_jni_cache_t;
+
+static qjsi_jni_cache_t g_cache;
+
+static jclass qjsi_global_class(JNIEnv *env, const char *name) {
+    jclass local = (*env)->FindClass(env, name);
+    if (local == NULL) {
+        return NULL;
+    }
+    jclass global = (*env)->NewGlobalRef(env, local);
+    (*env)->DeleteLocalRef(env, local);
+    return global;
+}
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+
+    g_cache.exception_class = qjsi_global_class(env, "com/an3park/qjsi/QJSIException");
+    g_cache.module_class = qjsi_global_class(env, "com/an3park/qjsi/QJSINativeModule");
+    g_cache.value_class = qjsi_global_class(env, "com/an3park/qjsi/QJSIValue");
+    if (g_cache.exception_class == NULL || g_cache.module_class == NULL ||
+        g_cache.value_class == NULL) {
+        return JNI_ERR;
+    }
+
+    g_cache.value_take_handle = (*env)->GetMethodID(
+        env, g_cache.value_class, "takeHandle", "()J");
+    g_cache.deferred_resolve_proxy = (*env)->GetStaticMethodID(
+        env,
+        g_cache.module_class,
+        "nativeDeferredResolveProxy",
+        "(J)Lkotlin/jvm/functions/Function1;");
+    g_cache.deferred_reject_proxy = (*env)->GetStaticMethodID(
+        env,
+        g_cache.module_class,
+        "nativeDeferredRejectProxy",
+        "(J)Lkotlin/jvm/functions/Function1;");
+    if (g_cache.value_take_handle == NULL ||
+        g_cache.deferred_resolve_proxy == NULL ||
+        g_cache.deferred_reject_proxy == NULL) {
+        return JNI_ERR;
+    }
+    return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
+    (void)reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        return;
+    }
+    if (g_cache.exception_class != NULL) {
+        (*env)->DeleteGlobalRef(env, g_cache.exception_class);
+    }
+    if (g_cache.module_class != NULL) {
+        (*env)->DeleteGlobalRef(env, g_cache.module_class);
+    }
+    if (g_cache.value_class != NULL) {
+        (*env)->DeleteGlobalRef(env, g_cache.value_class);
+    }
+    memset(&g_cache, 0, sizeof(g_cache));
+}
+
 static void qjsi_throw(JNIEnv *env, qjsi_runtime_t *runtime, qjsi_status_t status) {
-    jclass exception_class = (*env)->FindClass(
-        env, "com/an3park/qjsi/QJSIException");
-    if (exception_class == NULL) {
+    if (g_cache.exception_class == NULL) {
         return;
     }
     const char *message = runtime == NULL ? NULL : qjsi_last_exception(runtime);
     if (message == NULL) {
         message = qjsi_status_string(status);
     }
-    (*env)->ThrowNew(env, exception_class, message);
-    (*env)->DeleteLocalRef(env, exception_class);
+    (*env)->ThrowNew(env, g_cache.exception_class, message);
 }
 
 static JNIEnv *qjsi_get_env(JavaVM *vm, bool *attached) {
@@ -71,9 +154,132 @@ static JNIEnv *qjsi_get_env(JavaVM *vm, bool *attached) {
     return env;
 }
 
+static qjsi_java_runtime_t *qjsi_wrapper_from_handle(jlong handle) {
+    return (qjsi_java_runtime_t *)(intptr_t)handle;
+}
+
 static qjsi_runtime_t *qjsi_runtime_from_handle(jlong handle) {
-    qjsi_java_runtime_t *wrapper = (qjsi_java_runtime_t *)(intptr_t)handle;
+    qjsi_java_runtime_t *wrapper = qjsi_wrapper_from_handle(handle);
     return wrapper == NULL ? NULL : wrapper->runtime;
+}
+
+static qjsi_value_t *qjsi_value_from_handle(jlong handle) {
+    return (qjsi_value_t *)(uintptr_t)handle;
+}
+
+static jlong qjsi_value_to_handle(qjsi_value_t *value) {
+    return (jlong)(uintptr_t)value;
+}
+
+static jstring qjsi_new_jstring_utf8(
+    JNIEnv *env, const char *utf8, size_t length) {
+    if (utf8 == NULL) {
+        return NULL;
+    }
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)length);
+    if (bytes == NULL) {
+        return NULL;
+    }
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte *)utf8);
+    jclass string_class = (*env)->FindClass(env, "java/lang/String");
+    if (string_class == NULL) {
+        (*env)->DeleteLocalRef(env, bytes);
+        return NULL;
+    }
+    jmethodID ctor = (*env)->GetMethodID(env, string_class, "<init>", "([BLjava/lang/String;)V");
+    jstring charset = (*env)->NewStringUTF(env, "UTF-8");
+    if (ctor == NULL || charset == NULL) {
+        (*env)->DeleteLocalRef(env, bytes);
+        (*env)->DeleteLocalRef(env, string_class);
+        if (charset != NULL) {
+            (*env)->DeleteLocalRef(env, charset);
+        }
+        return NULL;
+    }
+    jstring result = (jstring)(*env)->NewObject(
+        env, string_class, ctor, bytes, charset);
+    (*env)->DeleteLocalRef(env, bytes);
+    (*env)->DeleteLocalRef(env, charset);
+    (*env)->DeleteLocalRef(env, string_class);
+    return result;
+}
+
+static jobjectArray qjsi_wrap_args(
+    JNIEnv *env,
+    qjsi_java_runtime_t *wrapper,
+    size_t argc,
+    qjsi_value_t *const *argv) {
+    jlongArray handles = (*env)->NewLongArray(env, (jsize)argc);
+    if (handles == NULL) {
+        return NULL;
+    }
+    if (argc > 0) {
+        jlong *elements = (*env)->GetLongArrayElements(env, handles, NULL);
+        if (elements == NULL) {
+            (*env)->DeleteLocalRef(env, handles);
+            return NULL;
+        }
+        for (size_t index = 0; index < argc; ++index) {
+            qjsi_value_t *retained = NULL;
+            if (argv != NULL && argv[index] != NULL) {
+                retained = qjsi_value_retain(argv[index]);
+            }
+            elements[index] = qjsi_value_to_handle(retained);
+        }
+        (*env)->ReleaseLongArrayElements(env, handles, elements, 0);
+    }
+    jobjectArray args = (jobjectArray)(*env)->CallObjectMethod(
+        env, wrapper->instance, wrapper->wrap_values, handles);
+    if ((*env)->ExceptionCheck(env) || args == NULL) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+        jlong *elements = (*env)->GetLongArrayElements(env, handles, NULL);
+        if (elements != NULL) {
+            for (size_t index = 0; index < argc; ++index) {
+                qjsi_value_release(qjsi_value_from_handle(elements[index]));
+            }
+            (*env)->ReleaseLongArrayElements(env, handles, elements, JNI_ABORT);
+        }
+        (*env)->DeleteLocalRef(env, handles);
+        return NULL;
+    }
+    (*env)->DeleteLocalRef(env, handles);
+    return args;
+}
+
+static jobject qjsi_wrap_value(
+    JNIEnv *env, qjsi_java_runtime_t *wrapper, qjsi_value_t *value) {
+    qjsi_value_t *retained = NULL;
+    if (value != NULL) {
+        retained = qjsi_value_retain(value);
+    }
+    jobject wrapped = (*env)->CallObjectMethod(
+        env,
+        wrapper->instance,
+        wrapper->wrap_value,
+        qjsi_value_to_handle(retained));
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        qjsi_value_release(retained);
+        return NULL;
+    }
+    return wrapped;
+}
+
+static qjsi_value_t *qjsi_take_java_value(JNIEnv *env, jobject value) {
+    if (value == NULL) {
+        return NULL;
+    }
+    jlong handle = (*env)->CallLongMethod(env, value, g_cache.value_take_handle);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    return qjsi_value_from_handle(handle);
 }
 
 static void qjsi_java_wake(
@@ -134,26 +340,13 @@ static void qjsi_java_resolve_worker(
     }
 }
 
-static jstring qjsi_arg_to_jstring(
-    JNIEnv *env, size_t argc, qjsi_value_t *const *argv) {
-    if (argc == 0 || argv == NULL || argv[0] == NULL) {
-        return NULL;
-    }
-    char *utf8 = NULL;
-    if (qjsi_to_string(argv[0], &utf8, NULL) != QJSI_OK) {
-        return NULL;
-    }
-    jstring argument = (*env)->NewStringUTF(env, utf8);
-    qjsi_string_free(utf8);
-    return argument;
-}
-
 static qjsi_value_t *qjsi_java_host_callback(
     qjsi_runtime_t *runtime,
     qjsi_value_t *this_value,
     size_t argc,
     qjsi_value_t *const *argv,
     void *user_data) {
+    (void)runtime;
     (void)this_value;
     qjsi_java_host_function_t *host = user_data;
     bool attached = false;
@@ -162,24 +355,26 @@ static qjsi_value_t *qjsi_java_host_callback(
         return NULL;
     }
 
-    jstring argument = qjsi_arg_to_jstring(env, argc, argv);
-    jstring returned = (jstring)(*env)->CallObjectMethod(
-        env, host->callback, host->invoke, argument);
-    if (argument != NULL) {
-        (*env)->DeleteLocalRef(env, argument);
+    jobjectArray args = qjsi_wrap_args(env, host->wrapper, argc, argv);
+    if (args == NULL) {
+        if (attached) {
+            (*host->vm)->DetachCurrentThread(host->vm);
+        }
+        return NULL;
     }
+    jobject returned = (*env)->CallObjectMethod(
+        env, host->callback, host->invoke, args);
+    (*env)->DeleteLocalRef(env, args);
 
     qjsi_value_t *result = NULL;
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionDescribe(env);
         (*env)->ExceptionClear(env);
-    } else if (returned != NULL) {
-        const char *characters = (*env)->GetStringUTFChars(env, returned, NULL);
-        if (characters != NULL) {
-            qjsi_new_string(runtime, characters, &result);
-            (*env)->ReleaseStringUTFChars(env, returned, characters);
+    } else {
+        result = qjsi_take_java_value(env, returned);
+        if (returned != NULL) {
+            (*env)->DeleteLocalRef(env, returned);
         }
-        (*env)->DeleteLocalRef(env, returned);
     }
     if (attached) {
         (*host->vm)->DetachCurrentThread(host->vm);
@@ -226,35 +421,6 @@ static void qjsi_java_event_finalize(void *user_data) {
     free(host);
 }
 
-static qjsi_java_host_function_t *qjsi_java_host_retain(
-    JNIEnv *env, jobject callback, const char *invoke_sig) {
-    qjsi_java_host_function_t *host = calloc(1, sizeof(*host));
-    if (host == NULL) {
-        return NULL;
-    }
-    if ((*env)->GetJavaVM(env, &host->vm) != JNI_OK) {
-        free(host);
-        return NULL;
-    }
-    host->callback = (*env)->NewGlobalRef(env, callback);
-    jclass callback_class = (*env)->GetObjectClass(env, callback);
-    host->invoke = (*env)->GetMethodID(env, callback_class, "invoke", invoke_sig);
-    (*env)->DeleteLocalRef(env, callback_class);
-    if (host->callback == NULL || host->invoke == NULL) {
-        if (host->callback != NULL) {
-            (*env)->DeleteGlobalRef(env, host->callback);
-        }
-        free(host);
-        return NULL;
-    }
-    return host;
-}
-
-typedef struct qjsi_java_deferred_proxy {
-    qjsi_runtime_t *runtime;
-    _Atomic(qjsi_native_deferred_t *) deferred;
-} qjsi_java_deferred_proxy_t;
-
 static void qjsi_java_async_fn(
     qjsi_runtime_t *runtime,
     qjsi_native_module_t *module,
@@ -282,50 +448,34 @@ static void qjsi_java_async_fn(
     proxy->runtime = runtime;
     atomic_store(&proxy->deferred, deferred);
 
-    jclass module_class = (*env)->FindClass(env, "com/an3park/qjsi/QJSINativeModule");
-    if (module_class == NULL) {
-        free(proxy);
-        qjsi_native_deferred_reject(deferred, "QJSINativeModule class missing");
-        if (attached) {
-            (*host->vm)->DetachCurrentThread(host->vm);
-        }
-        return;
-    }
-    jmethodID resolve_proxy = (*env)->GetStaticMethodID(
-        env,
-        module_class,
-        "nativeDeferredResolveProxy",
-        "(J)Lkotlin/jvm/functions/Function1;");
-    jmethodID reject_proxy = (*env)->GetStaticMethodID(
-        env,
-        module_class,
-        "nativeDeferredRejectProxy",
-        "(J)Lkotlin/jvm/functions/Function1;");
-    if (resolve_proxy == NULL || reject_proxy == NULL) {
-        free(proxy);
-        qjsi_native_deferred_reject(deferred, "deferred proxy methods missing");
-        (*env)->DeleteLocalRef(env, module_class);
-        if (attached) {
-            (*host->vm)->DetachCurrentThread(host->vm);
-        }
-        return;
-    }
-
-    jstring argument = qjsi_arg_to_jstring(env, argc, argv);
     jobject resolve = (*env)->CallStaticObjectMethod(
-        env, module_class, resolve_proxy, (jlong)(uintptr_t)proxy);
+        env,
+        g_cache.module_class,
+        g_cache.deferred_resolve_proxy,
+        (jlong)(uintptr_t)proxy);
     jobject reject = (*env)->CallStaticObjectMethod(
-        env, module_class, reject_proxy, (jlong)(uintptr_t)proxy);
-    (*env)->DeleteLocalRef(env, module_class);
+        env,
+        g_cache.module_class,
+        g_cache.deferred_reject_proxy,
+        (jlong)(uintptr_t)proxy);
     if (resolve == NULL || reject == NULL || (*env)->ExceptionCheck(env)) {
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
         }
         free(proxy);
         qjsi_native_deferred_reject(deferred, "failed to build deferred proxies");
-        if (argument != NULL) {
-            (*env)->DeleteLocalRef(env, argument);
+        if (attached) {
+            (*host->vm)->DetachCurrentThread(host->vm);
         }
+        return;
+    }
+
+    jobjectArray args = qjsi_wrap_args(env, host->wrapper, argc, argv);
+    if (args == NULL) {
+        free(proxy);
+        qjsi_native_deferred_reject(deferred, "failed to wrap arguments");
+        (*env)->DeleteLocalRef(env, resolve);
+        (*env)->DeleteLocalRef(env, reject);
         if (attached) {
             (*host->vm)->DetachCurrentThread(host->vm);
         }
@@ -333,10 +483,8 @@ static void qjsi_java_async_fn(
     }
 
     (*env)->CallVoidMethod(
-        env, host->callback, host->invoke, argument, resolve, reject);
-    if (argument != NULL) {
-        (*env)->DeleteLocalRef(env, argument);
-    }
+        env, host->callback, host->invoke, args, resolve, reject);
+    (*env)->DeleteLocalRef(env, args);
     (*env)->DeleteLocalRef(env, resolve);
     (*env)->DeleteLocalRef(env, reject);
     if ((*env)->ExceptionCheck(env)) {
@@ -368,14 +516,7 @@ static void qjsi_java_event_fn(
     if (env == NULL) {
         return;
     }
-    jstring argument = NULL;
-    if (payload != NULL) {
-        char *utf8 = NULL;
-        if (qjsi_to_string(payload, &utf8, NULL) == QJSI_OK) {
-            argument = (*env)->NewStringUTF(env, utf8);
-            qjsi_string_free(utf8);
-        }
-    }
+    jobject argument = qjsi_wrap_value(env, host->wrapper, payload);
     (*env)->CallVoidMethod(env, host->callback, host->on_event, argument);
     if (argument != NULL) {
         (*env)->DeleteLocalRef(env, argument);
@@ -402,24 +543,34 @@ static void qjsi_java_async_result_fn(
     JNIEnv *env = qjsi_get_env(host->vm, &attached);
     if (env == NULL) {
         qjsi_value_release(value);
+        free(host);
         return;
     }
-    jstring value_string = NULL;
     jstring error_string = NULL;
+    jobject value_object = NULL;
     if (error != NULL) {
         error_string = (*env)->NewStringUTF(env, error);
+        qjsi_value_release(value);
     } else if (value != NULL) {
-        char *utf8 = NULL;
-        if (qjsi_to_string(value, &utf8, NULL) == QJSI_OK) {
-            value_string = (*env)->NewStringUTF(env, utf8);
-            qjsi_string_free(utf8);
+        /* Transfer ownership into the Kotlin wrapper. */
+        value_object = (*env)->CallObjectMethod(
+            env,
+            host->wrapper->instance,
+            host->wrapper->wrap_value,
+            qjsi_value_to_handle(value));
+        if ((*env)->ExceptionCheck(env) || value_object == NULL) {
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionDescribe(env);
+                (*env)->ExceptionClear(env);
+            }
+            qjsi_value_release(value);
+            value_object = NULL;
         }
     }
-    qjsi_value_release(value);
     (*env)->CallVoidMethod(
-        env, host->callback, host->on_result, value_string, error_string);
-    if (value_string != NULL) {
-        (*env)->DeleteLocalRef(env, value_string);
+        env, host->callback, host->on_result, value_object, error_string);
+    if (value_object != NULL) {
+        (*env)->DeleteLocalRef(env, value_object);
     }
     if (error_string != NULL) {
         (*env)->DeleteLocalRef(env, error_string);
@@ -433,6 +584,41 @@ static void qjsi_java_async_result_fn(
         (*host->vm)->DetachCurrentThread(host->vm);
     }
     free(host);
+}
+
+static qjsi_status_t qjsi_fill_argv_from_handles(
+    JNIEnv *env,
+    jlongArray argument_handles,
+    qjsi_value_t ***out_argv,
+    size_t *out_argc,
+    qjsi_value_t ***out_storage) {
+    *out_argv = NULL;
+    *out_argc = 0;
+    *out_storage = NULL;
+    if (argument_handles == NULL) {
+        return QJSI_OK;
+    }
+    jsize count = (*env)->GetArrayLength(env, argument_handles);
+    if (count <= 0) {
+        return QJSI_OK;
+    }
+    qjsi_value_t **storage = calloc((size_t)count, sizeof(*storage));
+    if (storage == NULL) {
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    jlong *handles = (*env)->GetLongArrayElements(env, argument_handles, NULL);
+    if (handles == NULL) {
+        free(storage);
+        return QJSI_ERROR_OUT_OF_MEMORY;
+    }
+    for (jsize index = 0; index < count; ++index) {
+        storage[index] = qjsi_value_from_handle(handles[index]);
+    }
+    (*env)->ReleaseLongArrayElements(env, argument_handles, handles, JNI_ABORT);
+    *out_storage = storage;
+    *out_argv = storage;
+    *out_argc = (size_t)count;
+    return QJSI_OK;
 }
 
 JNIEXPORT jlong JNICALL
@@ -456,9 +642,14 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeCreate(JNIEnv *env, jobject instance) {
         runtime_class,
         "resolveWorkerScript",
         "(Ljava/lang/String;J)V");
+    wrapper->wrap_values = (*env)->GetMethodID(
+        env, runtime_class, "wrapValues", "([J)[Lcom/an3park/qjsi/QJSIValue;");
+    wrapper->wrap_value = (*env)->GetMethodID(
+        env, runtime_class, "wrapValue", "(J)Lcom/an3park/qjsi/QJSIValue;");
     (*env)->DeleteLocalRef(env, runtime_class);
     if (wrapper->instance == NULL || wrapper->schedule_pump == NULL ||
-        wrapper->resolve_worker_script == NULL) {
+        wrapper->resolve_worker_script == NULL || wrapper->wrap_values == NULL ||
+        wrapper->wrap_value == NULL) {
         if (wrapper->instance != NULL) {
             (*env)->DeleteGlobalRef(env, wrapper->instance);
         }
@@ -485,7 +676,7 @@ JNIEXPORT void JNICALL
 Java_com_an3park_qjsi_QJSIRuntime_nativeDestroy(
     JNIEnv *env, jobject instance, jlong handle) {
     (void)instance;
-    qjsi_java_runtime_t *wrapper = (qjsi_java_runtime_t *)(intptr_t)handle;
+    qjsi_java_runtime_t *wrapper = qjsi_wrapper_from_handle(handle);
     if (wrapper != NULL) {
         qjsi_runtime_destroy(wrapper->runtime);
         (*env)->DeleteGlobalRef(env, wrapper->instance);
@@ -497,7 +688,7 @@ JNIEXPORT void JNICALL
 Java_com_an3park_qjsi_QJSIRuntime_nativePump(
     JNIEnv *env, jobject instance, jlong handle) {
     (void)instance;
-    qjsi_java_runtime_t *wrapper = (qjsi_java_runtime_t *)(intptr_t)handle;
+    qjsi_java_runtime_t *wrapper = qjsi_wrapper_from_handle(handle);
     qjsi_status_t status = wrapper == NULL
         ? QJSI_ERROR_INVALID_ARGUMENT
         : qjsi_runtime_pump(wrapper->runtime);
@@ -506,14 +697,14 @@ Java_com_an3park_qjsi_QJSIRuntime_nativePump(
     }
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jlong JNICALL
 Java_com_an3park_qjsi_QJSIRuntime_nativeEvaluate(
     JNIEnv *env, jobject instance, jlong handle, jstring source, jstring filename) {
     (void)instance;
     qjsi_runtime_t *runtime = qjsi_runtime_from_handle(handle);
     if (runtime == NULL || source == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
-        return NULL;
+        return 0;
     }
     const char *source_utf8 = (*env)->GetStringUTFChars(env, source, NULL);
     const char *filename_utf8 = filename == NULL
@@ -522,7 +713,7 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeEvaluate(
         if (source_utf8 != NULL) {
             (*env)->ReleaseStringUTFChars(env, source, source_utf8);
         }
-        return NULL;
+        return 0;
     }
 
     qjsi_value_t *value = NULL;
@@ -534,19 +725,68 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeEvaluate(
     }
     if (status != QJSI_OK) {
         qjsi_throw(env, runtime, status);
-        return NULL;
+        return 0;
     }
+    return qjsi_value_to_handle(value);
+}
 
-    char *result_utf8 = NULL;
-    status = qjsi_to_string(value, &result_utf8, NULL);
-    qjsi_value_release(value);
+JNIEXPORT jlong JNICALL
+Java_com_an3park_qjsi_QJSIRuntime_nativeNewBool(
+    JNIEnv *env, jobject instance, jlong handle, jboolean value) {
+    (void)instance;
+    qjsi_runtime_t *runtime = qjsi_runtime_from_handle(handle);
+    if (runtime == NULL) {
+        qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
+        return 0;
+    }
+    qjsi_value_t *result = NULL;
+    qjsi_status_t status = qjsi_new_bool(runtime, value == JNI_TRUE, &result);
     if (status != QJSI_OK) {
         qjsi_throw(env, runtime, status);
-        return NULL;
+        return 0;
     }
-    jstring result = (*env)->NewStringUTF(env, result_utf8);
-    qjsi_string_free(result_utf8);
-    return result;
+    return qjsi_value_to_handle(result);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_an3park_qjsi_QJSIRuntime_nativeNewNumber(
+    JNIEnv *env, jobject instance, jlong handle, jdouble value) {
+    (void)instance;
+    qjsi_runtime_t *runtime = qjsi_runtime_from_handle(handle);
+    if (runtime == NULL) {
+        qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
+        return 0;
+    }
+    qjsi_value_t *result = NULL;
+    qjsi_status_t status = qjsi_new_number(runtime, value, &result);
+    if (status != QJSI_OK) {
+        qjsi_throw(env, runtime, status);
+        return 0;
+    }
+    return qjsi_value_to_handle(result);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_an3park_qjsi_QJSIRuntime_nativeNewString(
+    JNIEnv *env, jobject instance, jlong handle, jstring value) {
+    (void)instance;
+    qjsi_runtime_t *runtime = qjsi_runtime_from_handle(handle);
+    if (runtime == NULL || value == NULL) {
+        qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
+        return 0;
+    }
+    const char *utf8 = (*env)->GetStringUTFChars(env, value, NULL);
+    if (utf8 == NULL) {
+        return 0;
+    }
+    qjsi_value_t *result = NULL;
+    qjsi_status_t status = qjsi_new_string(runtime, utf8, &result);
+    (*env)->ReleaseStringUTFChars(env, value, utf8);
+    if (status != QJSI_OK) {
+        qjsi_throw(env, runtime, status);
+        return 0;
+    }
+    return qjsi_value_to_handle(result);
 }
 
 JNIEXPORT jlong JNICALL
@@ -579,33 +819,21 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeExportValue(
     jlong runtime_handle,
     jlong module_handle,
     jstring name,
-    jstring value) {
+    jlong value_handle) {
     (void)instance;
     qjsi_runtime_t *runtime = qjsi_runtime_from_handle(runtime_handle);
     qjsi_native_module_t *module = (qjsi_native_module_t *)(uintptr_t)module_handle;
+    qjsi_value_t *value = qjsi_value_from_handle(value_handle);
     if (runtime == NULL || module == NULL || name == NULL || value == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return;
     }
     const char *name_utf8 = (*env)->GetStringUTFChars(env, name, NULL);
-    const char *value_utf8 = (*env)->GetStringUTFChars(env, value, NULL);
-    if (name_utf8 == NULL || value_utf8 == NULL) {
-        if (name_utf8 != NULL) {
-            (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-        }
+    if (name_utf8 == NULL) {
         return;
     }
-    qjsi_value_t *qjsi_value = NULL;
-    qjsi_status_t status = qjsi_new_string(runtime, value_utf8, &qjsi_value);
-    (*env)->ReleaseStringUTFChars(env, value, value_utf8);
-    if (status != QJSI_OK) {
-        (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-        qjsi_throw(env, runtime, status);
-        return;
-    }
-    status = qjsi_native_module_export_value(module, name_utf8, qjsi_value);
+    qjsi_status_t status = qjsi_native_module_export_value(module, name_utf8, value);
     (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-    qjsi_value_release(qjsi_value);
     if (status != QJSI_OK) {
         qjsi_throw(env, runtime, status);
     }
@@ -620,16 +848,38 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeExportFunction(
     jstring name,
     jobject callback) {
     (void)instance;
-    qjsi_runtime_t *runtime = qjsi_runtime_from_handle(runtime_handle);
+    qjsi_java_runtime_t *wrapper = qjsi_wrapper_from_handle(runtime_handle);
+    qjsi_runtime_t *runtime = wrapper == NULL ? NULL : wrapper->runtime;
     qjsi_native_module_t *module = (qjsi_native_module_t *)(uintptr_t)module_handle;
-    if (runtime == NULL || module == NULL || name == NULL || callback == NULL) {
+    if (wrapper == NULL || module == NULL || name == NULL || callback == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return;
     }
-    qjsi_java_host_function_t *host = qjsi_java_host_retain(
-        env, callback, "(Ljava/lang/String;)Ljava/lang/String;");
+    qjsi_java_host_function_t *host = calloc(1, sizeof(*host));
     if (host == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_OUT_OF_MEMORY);
+        return;
+    }
+    if ((*env)->GetJavaVM(env, &host->vm) != JNI_OK) {
+        free(host);
+        qjsi_throw(env, runtime, QJSI_ERROR_RUNTIME_STOPPED);
+        return;
+    }
+    host->wrapper = wrapper;
+    host->callback = (*env)->NewGlobalRef(env, callback);
+    jclass callback_class = (*env)->GetObjectClass(env, callback);
+    host->invoke = (*env)->GetMethodID(
+        env,
+        callback_class,
+        "invoke",
+        "([Lcom/an3park/qjsi/QJSIValue;)Lcom/an3park/qjsi/QJSIValue;");
+    (*env)->DeleteLocalRef(env, callback_class);
+    if (host->callback == NULL || host->invoke == NULL) {
+        if (host->callback != NULL) {
+            (*env)->DeleteGlobalRef(env, host->callback);
+        }
+        free(host);
+        qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return;
     }
     const char *name_utf8 = (*env)->GetStringUTFChars(env, name, NULL);
@@ -640,7 +890,7 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeExportFunction(
     qjsi_status_t status = qjsi_native_module_export_function(
         module,
         name_utf8,
-        1,
+        0,
         qjsi_java_host_callback,
         host,
         qjsi_java_host_finalize);
@@ -660,9 +910,10 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeExportAsync(
     jstring name,
     jobject callback) {
     (void)instance;
-    qjsi_runtime_t *runtime = qjsi_runtime_from_handle(runtime_handle);
+    qjsi_java_runtime_t *wrapper = qjsi_wrapper_from_handle(runtime_handle);
+    qjsi_runtime_t *runtime = wrapper == NULL ? NULL : wrapper->runtime;
     qjsi_native_module_t *module = (qjsi_native_module_t *)(uintptr_t)module_handle;
-    if (runtime == NULL || module == NULL || name == NULL || callback == NULL) {
+    if (wrapper == NULL || module == NULL || name == NULL || callback == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return;
     }
@@ -676,13 +927,14 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeExportAsync(
         qjsi_throw(env, runtime, QJSI_ERROR_RUNTIME_STOPPED);
         return;
     }
+    host->wrapper = wrapper;
     host->callback = (*env)->NewGlobalRef(env, callback);
     jclass callback_class = (*env)->GetObjectClass(env, callback);
     host->invoke = (*env)->GetMethodID(
         env,
         callback_class,
         "invoke",
-        "(Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V");
+        "([Lcom/an3park/qjsi/QJSIValue;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V");
     (*env)->DeleteLocalRef(env, callback_class);
     if (host->callback == NULL || host->invoke == NULL) {
         if (host->callback != NULL) {
@@ -700,7 +952,7 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeExportAsync(
     qjsi_status_t status = qjsi_native_module_export_async(
         module,
         name_utf8,
-        1,
+        0,
         qjsi_java_async_fn,
         host,
         qjsi_java_async_finalize);
@@ -720,9 +972,10 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeOn(
     jstring event,
     jobject listener) {
     (void)instance;
-    qjsi_runtime_t *runtime = qjsi_runtime_from_handle(runtime_handle);
+    qjsi_java_runtime_t *wrapper = qjsi_wrapper_from_handle(runtime_handle);
+    qjsi_runtime_t *runtime = wrapper == NULL ? NULL : wrapper->runtime;
     qjsi_native_module_t *module = (qjsi_native_module_t *)(uintptr_t)module_handle;
-    if (runtime == NULL || module == NULL || event == NULL || listener == NULL) {
+    if (wrapper == NULL || module == NULL || event == NULL || listener == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return;
     }
@@ -736,10 +989,11 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeOn(
         qjsi_throw(env, runtime, QJSI_ERROR_RUNTIME_STOPPED);
         return;
     }
+    host->wrapper = wrapper;
     host->callback = (*env)->NewGlobalRef(env, listener);
     jclass callback_class = (*env)->GetObjectClass(env, listener);
     host->on_event = (*env)->GetMethodID(
-        env, callback_class, "onEvent", "(Ljava/lang/String;)V");
+        env, callback_class, "onEvent", "(Lcom/an3park/qjsi/QJSIValue;)V");
     (*env)->DeleteLocalRef(env, callback_class);
     if (host->callback == NULL || host->on_event == NULL) {
         if (host->callback != NULL) {
@@ -770,7 +1024,7 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeEmit(
     jlong runtime_handle,
     jlong module_handle,
     jstring event,
-    jstring payload) {
+    jlong payload_handle) {
     (void)instance;
     qjsi_runtime_t *runtime = qjsi_runtime_from_handle(runtime_handle);
     qjsi_native_module_t *module = (qjsi_native_module_t *)(uintptr_t)module_handle;
@@ -782,92 +1036,52 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeEmit(
     if (event_utf8 == NULL) {
         return;
     }
-    qjsi_value_t *value = NULL;
-    qjsi_status_t status = QJSI_OK;
-    if (payload != NULL) {
-        const char *payload_utf8 = (*env)->GetStringUTFChars(env, payload, NULL);
-        if (payload_utf8 == NULL) {
-            (*env)->ReleaseStringUTFChars(env, event, event_utf8);
-            return;
-        }
-        status = qjsi_new_string(runtime, payload_utf8, &value);
-        (*env)->ReleaseStringUTFChars(env, payload, payload_utf8);
-        if (status != QJSI_OK) {
-            (*env)->ReleaseStringUTFChars(env, event, event_utf8);
-            qjsi_throw(env, runtime, status);
-            return;
-        }
-    }
-    status = qjsi_native_module_emit(module, event_utf8, value);
+    qjsi_value_t *payload = qjsi_value_from_handle(payload_handle);
+    qjsi_status_t status = qjsi_native_module_emit(module, event_utf8, payload);
     (*env)->ReleaseStringUTFChars(env, event, event_utf8);
-    qjsi_value_release(value);
     if (status != QJSI_OK) {
         qjsi_throw(env, runtime, status);
     }
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jlong JNICALL
 Java_com_an3park_qjsi_QJSINativeModule_nativeCall(
     JNIEnv *env,
     jobject instance,
     jlong runtime_handle,
     jlong module_handle,
     jstring name,
-    jstring argument) {
+    jlongArray argument_handles) {
     (void)instance;
     qjsi_runtime_t *runtime = qjsi_runtime_from_handle(runtime_handle);
     qjsi_native_module_t *module = (qjsi_native_module_t *)(uintptr_t)module_handle;
     if (runtime == NULL || module == NULL || name == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
-        return NULL;
+        return 0;
     }
     const char *name_utf8 = (*env)->GetStringUTFChars(env, name, NULL);
     if (name_utf8 == NULL) {
-        return NULL;
+        return 0;
     }
-    qjsi_value_t *arg_value = NULL;
-    qjsi_value_t *argv_storage[1];
-    qjsi_value_t *const *argv = NULL;
+    qjsi_value_t **argv = NULL;
+    qjsi_value_t **storage = NULL;
     size_t argc = 0;
-    qjsi_status_t status = QJSI_OK;
-    if (argument != NULL) {
-        const char *argument_utf8 = (*env)->GetStringUTFChars(env, argument, NULL);
-        if (argument_utf8 == NULL) {
-            (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-            return NULL;
-        }
-        status = qjsi_new_string(runtime, argument_utf8, &arg_value);
-        (*env)->ReleaseStringUTFChars(env, argument, argument_utf8);
-        if (status != QJSI_OK) {
-            (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-            qjsi_throw(env, runtime, status);
-            return NULL;
-        }
-        argv_storage[0] = arg_value;
-        argv = argv_storage;
-        argc = 1;
+    qjsi_status_t status = qjsi_fill_argv_from_handles(
+        env, argument_handles, &argv, &argc, &storage);
+    if (status != QJSI_OK) {
+        (*env)->ReleaseStringUTFChars(env, name, name_utf8);
+        qjsi_throw(env, runtime, status);
+        return 0;
     }
     qjsi_value_t *result = NULL;
     status = qjsi_native_module_call(module, name_utf8, argc, argv, &result);
     (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-    qjsi_value_release(arg_value);
+    free(storage);
     if (status != QJSI_OK) {
         qjsi_throw(env, runtime, status);
-        return NULL;
+        return 0;
     }
-    if (result == NULL) {
-        return NULL;
-    }
-    char *result_utf8 = NULL;
-    status = qjsi_to_string(result, &result_utf8, NULL);
-    qjsi_value_release(result);
-    if (status != QJSI_OK) {
-        qjsi_throw(env, runtime, status);
-        return NULL;
-    }
-    jstring output = (*env)->NewStringUTF(env, result_utf8);
-    qjsi_string_free(result_utf8);
-    return output;
+    return qjsi_value_to_handle(result);
 }
 
 JNIEXPORT void JNICALL
@@ -877,12 +1091,13 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeCallAsync(
     jlong runtime_handle,
     jlong module_handle,
     jstring name,
-    jstring argument,
+    jlongArray argument_handles,
     jobject callback) {
     (void)instance;
-    qjsi_runtime_t *runtime = qjsi_runtime_from_handle(runtime_handle);
+    qjsi_java_runtime_t *wrapper = qjsi_wrapper_from_handle(runtime_handle);
+    qjsi_runtime_t *runtime = wrapper == NULL ? NULL : wrapper->runtime;
     qjsi_native_module_t *module = (qjsi_native_module_t *)(uintptr_t)module_handle;
-    if (runtime == NULL || module == NULL || name == NULL || callback == NULL) {
+    if (wrapper == NULL || module == NULL || name == NULL || callback == NULL) {
         qjsi_throw(env, runtime, QJSI_ERROR_INVALID_ARGUMENT);
         return;
     }
@@ -896,13 +1111,14 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeCallAsync(
         qjsi_throw(env, runtime, QJSI_ERROR_RUNTIME_STOPPED);
         return;
     }
+    host->wrapper = wrapper;
     host->callback = (*env)->NewGlobalRef(env, callback);
     jclass callback_class = (*env)->GetObjectClass(env, callback);
     host->on_result = (*env)->GetMethodID(
         env,
         callback_class,
         "onResult",
-        "(Ljava/lang/String;Ljava/lang/String;)V");
+        "(Lcom/an3park/qjsi/QJSIValue;Ljava/lang/String;)V");
     (*env)->DeleteLocalRef(env, callback_class);
     if (host->callback == NULL || host->on_result == NULL) {
         if (host->callback != NULL) {
@@ -919,31 +1135,17 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeCallAsync(
         free(host);
         return;
     }
-    qjsi_value_t *arg_value = NULL;
-    qjsi_value_t *argv_storage[1];
-    qjsi_value_t *const *argv = NULL;
+    qjsi_value_t **argv = NULL;
+    qjsi_value_t **storage = NULL;
     size_t argc = 0;
-    qjsi_status_t status = QJSI_OK;
-    if (argument != NULL) {
-        const char *argument_utf8 = (*env)->GetStringUTFChars(env, argument, NULL);
-        if (argument_utf8 == NULL) {
-            (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-            (*env)->DeleteGlobalRef(env, host->callback);
-            free(host);
-            return;
-        }
-        status = qjsi_new_string(runtime, argument_utf8, &arg_value);
-        (*env)->ReleaseStringUTFChars(env, argument, argument_utf8);
-        if (status != QJSI_OK) {
-            (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-            (*env)->DeleteGlobalRef(env, host->callback);
-            free(host);
-            qjsi_throw(env, runtime, status);
-            return;
-        }
-        argv_storage[0] = arg_value;
-        argv = argv_storage;
-        argc = 1;
+    qjsi_status_t status = qjsi_fill_argv_from_handles(
+        env, argument_handles, &argv, &argc, &storage);
+    if (status != QJSI_OK) {
+        (*env)->ReleaseStringUTFChars(env, name, name_utf8);
+        (*env)->DeleteGlobalRef(env, host->callback);
+        free(host);
+        qjsi_throw(env, runtime, status);
+        return;
     }
     status = qjsi_native_module_call_async(
         module,
@@ -953,7 +1155,7 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeCallAsync(
         qjsi_java_async_result_fn,
         host);
     (*env)->ReleaseStringUTFChars(env, name, name_utf8);
-    qjsi_value_release(arg_value);
+    free(storage);
     if (status != QJSI_OK) {
         (*env)->DeleteGlobalRef(env, host->callback);
         free(host);
@@ -971,7 +1173,8 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeRelease(
 
 JNIEXPORT void JNICALL
 Java_com_an3park_qjsi_QJSINativeModule_nativeDeferredResolve(
-    JNIEnv *env, jclass clazz, jlong proxy_handle, jstring value) {
+    JNIEnv *env, jclass clazz, jlong proxy_handle, jlong value_handle) {
+    (void)env;
     (void)clazz;
     qjsi_java_deferred_proxy_t *proxy =
         (qjsi_java_deferred_proxy_t *)(uintptr_t)proxy_handle;
@@ -980,28 +1183,13 @@ Java_com_an3park_qjsi_QJSINativeModule_nativeDeferredResolve(
     }
     qjsi_native_deferred_t *deferred = atomic_exchange(&proxy->deferred, NULL);
     if (deferred == NULL) {
+        qjsi_value_release(qjsi_value_from_handle(value_handle));
         return;
     }
-    qjsi_runtime_t *runtime = proxy->runtime;
     free(proxy);
-    if (value == NULL) {
-        qjsi_native_deferred_resolve(deferred, NULL);
-        return;
-    }
-    const char *utf8 = (*env)->GetStringUTFChars(env, value, NULL);
-    if (utf8 == NULL) {
-        qjsi_native_deferred_reject(deferred, "out of memory");
-        return;
-    }
-    qjsi_value_t *qjsi_value = NULL;
-    qjsi_status_t status = qjsi_new_string(runtime, utf8, &qjsi_value);
-    (*env)->ReleaseStringUTFChars(env, value, utf8);
-    if (status != QJSI_OK) {
-        qjsi_native_deferred_reject(deferred, qjsi_status_string(status));
-        return;
-    }
-    status = qjsi_native_deferred_resolve(deferred, qjsi_value);
-    qjsi_value_release(qjsi_value);
+    qjsi_value_t *value = qjsi_value_from_handle(value_handle);
+    qjsi_status_t status = qjsi_native_deferred_resolve(deferred, value);
+    qjsi_value_release(value);
     if (status != QJSI_OK) {
         qjsi_native_deferred_reject(deferred, qjsi_status_string(status));
     }
@@ -1070,4 +1258,80 @@ Java_com_an3park_qjsi_QJSIRuntime_nativeCompleteWorkerScript(
     if (owned != NULL) {
         (*env)->ReleaseStringUTFChars(env, error_message, owned);
     }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_an3park_qjsi_QJSIValue_nativeType(JNIEnv *env, jclass clazz, jlong handle) {
+    (void)env;
+    (void)clazz;
+    qjsi_value_t *value = qjsi_value_from_handle(handle);
+    if (value == NULL) {
+        return (jint)QJSI_TYPE_UNDEFINED;
+    }
+    return (jint)qjsi_value_type(value);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_an3park_qjsi_QJSIValue_nativeToBoolean(
+    JNIEnv *env, jclass clazz, jlong handle) {
+    (void)clazz;
+    qjsi_value_t *value = qjsi_value_from_handle(handle);
+    if (value == NULL) {
+        qjsi_throw(env, NULL, QJSI_ERROR_INVALID_ARGUMENT);
+        return JNI_FALSE;
+    }
+    bool result = false;
+    qjsi_status_t status = qjsi_to_bool(value, &result);
+    if (status != QJSI_OK) {
+        qjsi_throw(env, qjsi_value_runtime(value), status);
+        return JNI_FALSE;
+    }
+    return result ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jdouble JNICALL
+Java_com_an3park_qjsi_QJSIValue_nativeToNumber(
+    JNIEnv *env, jclass clazz, jlong handle) {
+    (void)clazz;
+    qjsi_value_t *value = qjsi_value_from_handle(handle);
+    if (value == NULL) {
+        qjsi_throw(env, NULL, QJSI_ERROR_INVALID_ARGUMENT);
+        return 0.0;
+    }
+    double result = 0.0;
+    qjsi_status_t status = qjsi_to_number(value, &result);
+    if (status != QJSI_OK) {
+        qjsi_throw(env, qjsi_value_runtime(value), status);
+        return 0.0;
+    }
+    return result;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_an3park_qjsi_QJSIValue_nativeToString(
+    JNIEnv *env, jclass clazz, jlong handle) {
+    (void)clazz;
+    qjsi_value_t *value = qjsi_value_from_handle(handle);
+    if (value == NULL) {
+        qjsi_throw(env, NULL, QJSI_ERROR_INVALID_ARGUMENT);
+        return NULL;
+    }
+    char *utf8 = NULL;
+    size_t length = 0;
+    qjsi_status_t status = qjsi_to_string(value, &utf8, &length);
+    if (status != QJSI_OK) {
+        qjsi_throw(env, qjsi_value_runtime(value), status);
+        return NULL;
+    }
+    jstring result = qjsi_new_jstring_utf8(env, utf8, length);
+    qjsi_string_free(utf8);
+    return result;
+}
+
+JNIEXPORT void JNICALL
+Java_com_an3park_qjsi_QJSIValue_nativeRelease(
+    JNIEnv *env, jclass clazz, jlong handle) {
+    (void)env;
+    (void)clazz;
+    qjsi_value_release(qjsi_value_from_handle(handle));
 }

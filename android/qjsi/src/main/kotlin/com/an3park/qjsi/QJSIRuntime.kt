@@ -4,15 +4,16 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.io.Closeable
+import java.lang.ref.WeakReference
 import kotlin.jvm.JvmStatic
 import kotlin.math.max
 
 public fun interface QJSIHostFunction {
     /**
-     * Called on the runtime's JavaScript thread. The first JavaScript argument
-     * is converted to a string. Returning null produces JavaScript undefined.
+     * Called on the runtime's JavaScript thread with owned argument values.
+     * Returning null produces JavaScript undefined.
      */
-    public fun invoke(argument: String?): String?
+    public fun invoke(args: Array<QJSIValue>): QJSIValue?
 }
 
 public fun interface QJSIAsyncHostFunction {
@@ -21,20 +22,20 @@ public fun interface QJSIAsyncHostFunction {
      * exactly once, synchronously or later from any thread.
      */
     public fun invoke(
-        argument: String?,
-        resolve: (String?) -> Unit,
+        args: Array<QJSIValue>,
+        resolve: (QJSIValue?) -> Unit,
         reject: (String) -> Unit,
     )
 }
 
 public fun interface QJSIEventListener {
     /** Called on the runtime's JavaScript thread when JS emits [payload]. */
-    public fun onEvent(payload: String?)
+    public fun onEvent(payload: QJSIValue?)
 }
 
 public fun interface QJSIAsyncResultCallback {
     /** [error] is null on success. */
-    public fun onResult(value: String?, error: String?)
+    public fun onResult(value: QJSIValue?, error: String?)
 }
 
 public fun interface QJSIWorkerScriptResolver {
@@ -56,14 +57,21 @@ public fun interface QJSIWorkerScriptResolver {
 public class QJSIException(message: String) : RuntimeException(message)
 
 public class QJSINativeModule internal constructor(
+    private val runtime: QJSIRuntime,
     private val runtimeHandle: Long,
     private var handle: Long,
 ) : Closeable {
     @Synchronized
-    public fun export(name: String, value: String) {
+    public fun export(name: String, value: QJSIValue) {
         checkMainThread()
         checkOpen()
-        nativeExportValue(runtimeHandle, handle, name, value)
+        nativeExportValue(runtimeHandle, handle, name, value.peekHandle())
+    }
+
+    /** Convenience overload that exports a JavaScript string constant. */
+    @Synchronized
+    public fun export(name: String, value: String) {
+        runtime.string(value).use { export(name, it) }
     }
 
     @Synchronized
@@ -88,28 +96,40 @@ public class QJSINativeModule internal constructor(
     }
 
     @Synchronized
-    public fun emit(event: String, payload: String? = null) {
+    public fun emit(event: String, payload: QJSIValue? = null) {
         checkMainThread()
         checkOpen()
-        nativeEmit(runtimeHandle, handle, event, payload)
+        nativeEmit(
+            runtimeHandle,
+            handle,
+            event,
+            payload?.peekHandle() ?: 0L,
+        )
     }
 
     @Synchronized
-    public fun call(name: String, argument: String? = null): String? {
+    public fun call(name: String, vararg arguments: QJSIValue): QJSIValue? {
         checkMainThread()
         checkOpen()
-        return nativeCall(runtimeHandle, handle, name, argument)
+        val handles = LongArray(arguments.size) { index ->
+            arguments[index].peekHandle()
+        }
+        val resultHandle = nativeCall(runtimeHandle, handle, name, handles)
+        return if (resultHandle == 0L) null else QJSIValue(runtime, resultHandle)
     }
 
     @Synchronized
     public fun callAsync(
         name: String,
-        argument: String? = null,
         callback: QJSIAsyncResultCallback,
+        vararg arguments: QJSIValue,
     ) {
         checkMainThread()
         checkOpen()
-        nativeCallAsync(runtimeHandle, handle, name, argument, callback)
+        val handles = LongArray(arguments.size) { index ->
+            arguments[index].peekHandle()
+        }
+        nativeCallAsync(runtimeHandle, handle, name, handles, callback)
     }
 
     @Synchronized
@@ -135,7 +155,7 @@ public class QJSINativeModule internal constructor(
         runtimeHandle: Long,
         handle: Long,
         name: String,
-        value: String,
+        valueHandle: Long,
     )
     private external fun nativeExportFunction(
         runtimeHandle: Long,
@@ -159,19 +179,19 @@ public class QJSINativeModule internal constructor(
         runtimeHandle: Long,
         handle: Long,
         event: String,
-        payload: String?,
+        payloadHandle: Long,
     )
     private external fun nativeCall(
         runtimeHandle: Long,
         handle: Long,
         name: String,
-        argument: String?,
-    ): String?
+        argumentHandles: LongArray,
+    ): Long
     private external fun nativeCallAsync(
         runtimeHandle: Long,
         handle: Long,
         name: String,
-        argument: String?,
+        argumentHandles: LongArray,
         callback: QJSIAsyncResultCallback,
     )
     private external fun nativeRelease(handle: Long)
@@ -184,8 +204,8 @@ public class QJSINativeModule internal constructor(
         @JvmStatic
         public fun nativeDeferredResolveProxy(
             proxyHandle: Long,
-        ): (String?) -> Unit = { value ->
-            nativeDeferredResolve(proxyHandle, value)
+        ): (QJSIValue?) -> Unit = { value ->
+            nativeDeferredResolve(proxyHandle, value?.takeHandle() ?: 0L)
         }
 
         @JvmStatic
@@ -198,7 +218,7 @@ public class QJSINativeModule internal constructor(
         @JvmStatic
         private external fun nativeDeferredResolve(
             proxyHandle: Long,
-            value: String?,
+            valueHandle: Long,
         )
 
         @JvmStatic
@@ -215,12 +235,14 @@ public class QJSIRuntime(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var scheduledAt: Long = Long.MAX_VALUE
     private var handle: Long = 0L
+    private val trackedValues = ArrayList<WeakReference<QJSIValue>>()
     private val pumpRunnable = Runnable {
         scheduledAt = Long.MAX_VALUE
         if (handle != 0L) {
             nativePump(handle)
         }
     }
+
     init {
         checkMainThread()
         handle = nativeCreate()
@@ -230,17 +252,39 @@ public class QJSIRuntime(
     public fun evaluate(
         source: String,
         filename: String = "<kotlin>",
-    ): String {
+    ): QJSIValue {
         checkMainThread()
         checkOpen()
-        return nativeEvaluate(handle, source, filename)
+        val valueHandle = nativeEvaluate(handle, source, filename)
+        return QJSIValue(this, valueHandle)
+    }
+
+    @Synchronized
+    public fun bool(value: Boolean): QJSIValue {
+        checkMainThread()
+        checkOpen()
+        return QJSIValue(this, nativeNewBool(handle, value))
+    }
+
+    @Synchronized
+    public fun number(value: Double): QJSIValue {
+        checkMainThread()
+        checkOpen()
+        return QJSIValue(this, nativeNewNumber(handle, value))
+    }
+
+    @Synchronized
+    public fun string(value: String): QJSIValue {
+        checkMainThread()
+        checkOpen()
+        return QJSIValue(this, nativeNewString(handle, value))
     }
 
     @Synchronized
     public fun createNativeModule(name: String): QJSINativeModule {
         checkMainThread()
         checkOpen()
-        return QJSINativeModule(handle, nativeCreateModule(handle, name))
+        return QJSINativeModule(this, handle, nativeCreateModule(handle, name))
     }
 
     @Synchronized
@@ -249,9 +293,41 @@ public class QJSIRuntime(
         if (handle != 0L) {
             mainHandler.removeCallbacks(pumpRunnable)
             scheduledAt = Long.MAX_VALUE
+            for (ref in trackedValues) {
+                ref.get()?.invalidate()
+            }
+            trackedValues.clear()
             nativeDestroy(handle)
             handle = 0L
         }
+    }
+
+    internal fun track(value: QJSIValue) {
+        trackedValues.removeAll { it.get() == null }
+        trackedValues.add(WeakReference(value))
+    }
+
+    /**
+     * Builds owned [QJSIValue] wrappers for JNI-retained argument handles.
+     * Called from native host callbacks on the JavaScript thread.
+     */
+    @Suppress("unused")
+    private fun wrapValues(handles: LongArray): Array<QJSIValue> {
+        return Array(handles.size) { index ->
+            QJSIValue(this, handles[index])
+        }
+    }
+
+    /**
+     * Builds an owned [QJSIValue] for a JNI-retained handle, or null when the
+     * handle is zero.
+     */
+    @Suppress("unused")
+    private fun wrapValue(valueHandle: Long): QJSIValue? {
+        if (valueHandle == 0L) {
+            return null
+        }
+        return QJSIValue(this, valueHandle)
     }
 
     private fun checkOpen() {
@@ -306,7 +382,10 @@ public class QJSIRuntime(
         handle: Long,
         source: String,
         filename: String,
-    ): String
+    ): Long
+    private external fun nativeNewBool(handle: Long, value: Boolean): Long
+    private external fun nativeNewNumber(handle: Long, value: Double): Long
+    private external fun nativeNewString(handle: Long, value: String): Long
     private external fun nativeCreateModule(handle: Long, name: String): Long
     private external fun nativeCompleteWorkerScript(
         requestHandle: Long,
